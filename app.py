@@ -491,6 +491,7 @@ def create_app() -> Flask:
             """,
             (today_text,),
         )
+        today_rows = [dict(r) for r in today_rows] + get_unscheduled_logs(today_text, today_text)
         by_slot: dict[str, list[Any]] = {slot: [] for slot in slots}
         other_rows: list[Any] = []
         for row in today_rows:
@@ -561,7 +562,8 @@ def create_app() -> Flask:
             latest_logs=latest_logs,
             timetable=timetable,
             next_schedule_id=next_id,
-            today_count=len(today_rows),
+            today_count=sum(1 for r in today_rows if r["id"]),
+            today_logged=sum(1 for r in today_rows if r["status"] == "logged"),
             planned_today=planned_today,
             overdue_schedules=overdue_schedules,
             week_schedules=week_schedules,
@@ -1892,6 +1894,8 @@ def create_app() -> Flask:
             """,
             (selected_date,),
         )
+        schedules_for_date = [dict(r) for r in schedules_for_date] + get_unscheduled_logs(selected_date, selected_date)
+        schedules_for_date.sort(key=lambda r: (slot_order(r["schedule_time"], schedule_slots), r["schedule_time"] or ""))
 
         month_rows = query_db(
             """
@@ -1904,6 +1908,8 @@ def create_app() -> Flask:
             """,
             (first_day_of_month.isoformat(), last_day_of_month.isoformat()),
         )
+        month_rows = [dict(r) for r in month_rows] + get_unscheduled_logs(first_day_of_month.isoformat(), last_day_of_month.isoformat())
+        month_rows.sort(key=lambda r: (r["schedule_date"], slot_order(r["schedule_time"], schedule_slots), r["schedule_time"] or ""))
 
         month_counts: dict[str, int] = {}
         schedules_by_date: dict[str, list[dict[str, Any]]] = {}
@@ -1974,6 +1980,7 @@ def create_app() -> Flask:
             """,
             (week_start.isoformat(), week_end.isoformat()),
         )
+        week_rows = [dict(r) for r in week_rows] + get_unscheduled_logs(week_start.isoformat(), week_end.isoformat())
         week_holidays = dict(get_korean_public_holidays({week_start.year, week_end.year}))
         for row in temp_holiday_rows:
             week_holidays[row["holiday_date"]] = row["name"] or "임시공휴일"
@@ -2698,7 +2705,18 @@ def create_app() -> Flask:
                         """,
                         (int(linked_schedule_id),),
                     )
+                    execute_db("UPDATE counsel_logs SET schedule_id = ? WHERE id = ?", (int(linked_schedule_id), log_id))
                     flash("연결된 상담 일정이 완료 처리되었습니다.")
+                else:
+                    # 일정에서 들어오지 않았어도, 그날 그 학생 예정 일정이 하나뿐이면 그 일정의 기록으로 본다.
+                    same_day = query_db(
+                        "SELECT id FROM counsel_schedules WHERE student_id = ? AND schedule_date = ? AND status = 'planned'",
+                        (int(student_id), date),
+                    )
+                    if len(same_day) == 1:
+                        execute_db("UPDATE counsel_schedules SET status = 'done' WHERE id = ?", (same_day[0]["id"],))
+                        execute_db("UPDATE counsel_logs SET schedule_id = ? WHERE id = ?", (same_day[0]["id"], log_id))
+                        flash("같은 날 잡혀 있던 상담 일정을 완료 처리했습니다.")
 
                 followup_result = sync_followup_schedule_for_log(
                     log_id=log_id,
@@ -3606,6 +3624,8 @@ def init_db() -> None:
         add_column_if_missing(conn, "counsel_logs", "counsel_period", "TEXT")
         add_column_if_missing(conn, "counsel_logs", "duration_minutes", "INTEGER")
         add_column_if_missing(conn, "counsel_schedules", "linked_log_id", "INTEGER")
+        # 이 상담일지를 낳은 일정(일정에서 '기록 쓰기'로 들어왔거나 같은 날 예정 일정과 묶인 경우)
+        add_column_if_missing(conn, "counsel_logs", "schedule_id", "INTEGER")
         add_column_if_missing(conn, "unexcused_absences", "is_active", "INTEGER NOT NULL DEFAULT 1")
         add_column_if_missing(conn, "unexcused_absences", "return_date", "TEXT")
         # 학년도 진급: 학생 상태·학년도, 상담 당시 학년/반 기록
@@ -4639,6 +4659,49 @@ def sort_types_by_use(types: list[Any], days: int = 365) -> list[Any]:
     }
     order = {t["name"]: i for i, t in enumerate(types)}
     return sorted(types, key=lambda t: (-counts.get(t["name"], 0), order[t["name"]]))
+
+
+def slot_order(value: str | None, slots: list[str]) -> int:
+    value = (value or "").strip()
+    return slots.index(value) if value in slots else len(slots)
+
+
+def get_unscheduled_logs(start: str, end: str) -> list[dict[str, Any]]:
+    """일정 없이 바로 쓴 상담일지를 일정과 같은 모양(status='logged')으로 돌려준다.
+    일정에서 쓴 기록(schedule_id 있음)은 그 일정이 이미 '기록함'으로 보이므로 뺀다.
+    schedule_id가 생기기 전의 옛 기록은, 같은 날 그 학생의 완료 일정 하나당 기록 하나를 그 일정의 기록으로 본다."""
+    logs = query_db(
+        """
+        SELECT l.id AS log_id, l.date AS schedule_date, l.counsel_period AS schedule_time, l.summary AS title,
+               l.type, l.schedule_id, s.id AS student_id, s.name AS student_name, s.grade, s.class_no,
+               COALESCE(l.class_name_at, s.class_name) AS class_name
+        FROM counsel_logs l
+        JOIN students s ON s.id = l.student_id
+        WHERE l.date BETWEEN ? AND ?
+        ORDER BY l.date, l.created_at, l.id
+        """,
+        (start, end),
+    )
+    claimed = {row["schedule_id"] for row in logs if row["schedule_id"]}
+    unclaimed_done: dict[tuple[int, str], int] = {}
+    for row in query_db(
+        "SELECT id, student_id, schedule_date FROM counsel_schedules WHERE status = 'done' AND schedule_date BETWEEN ? AND ?",
+        (start, end),
+    ):
+        if row["id"] not in claimed and row["student_id"]:
+            key = (row["student_id"], row["schedule_date"])
+            unclaimed_done[key] = unclaimed_done.get(key, 0) + 1
+    result: list[dict[str, Any]] = []
+    for row in logs:
+        if row["schedule_id"]:
+            continue
+        key = (row["student_id"], row["schedule_date"])
+        if unclaimed_done.get(key):
+            unclaimed_done[key] -= 1
+            continue
+        result.append({**dict(row), "id": None, "status": "logged", "note": ""})
+    result.sort(key=lambda r: (r["schedule_date"], r["schedule_time"] or ""))
+    return result
 
 
 DEFAULT_SCHEDULE_SLOTS = [

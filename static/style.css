@@ -966,3 +966,7 @@ body.masked main .pii:hover, body.masked main td:hover { filter: blur(6px); }
   .master-detail > .detail, .master-detail > .roster { width: 100%; max-width: 100%; }
   .detail-head .page-title { font-size: 1.35rem; }
 }
+.event-chip.logged { background:#e3f0e3; color: #24572e; }
+.event-chip.logged::before { content: "✓ "; font-weight: 700; }
+a.slot-done { text-decoration: none; }
+a.slot-done:hover { text-decoration: underline; }

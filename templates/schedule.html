@@ -40,7 +40,7 @@
         <td class="{% if d.is_today %}is-today{% endif %}{% if d.holiday %} is-holiday{% endif %}">
           {% for item in items %}
             {% set missed = item.status == 'planned' and d.is_past %}
-            <a class="wg-ev {% if item.status != 'planned' %}done{% elif missed %}miss{% endif %}" href="{% if item.status == 'planned' %}{{ url_for('new_log', schedule_id=item.id) }}{% else %}{{ url_for('schedule', date=d.date, view='week') }}#day-list{% endif %}">
+            <a class="wg-ev {% if item.status != 'planned' %}done{% elif missed %}miss{% endif %}" href="{% if item.status == 'planned' %}{{ url_for('new_log', schedule_id=item.id) }}{% elif item.log_id %}{{ url_for('edit_log', log_id=item.log_id) }}{% else %}{{ url_for('schedule', date=d.date, view='week') }}#day-list{% endif %}">
               <strong class="pii">{% if item.class_name %}{{ item.class_name }} {% endif %}{{ item.student_name or item.title }}</strong>
               <span class="pii">{% if item.student_name %}{{ item.title }}{% endif %}{% if slot == other_slot_label and item.schedule_time %} · {{ item.schedule_time }}{% endif %}</span>
               <span class="wg-state">{% if item.status != 'planned' %}✓ 기록함{% elif missed %}! 기록 안 됨{% else %}기록 쓰기{% endif %}</span>
@@ -78,7 +78,7 @@
         {% if day.is_holiday %}<div class="holiday-chip">{{ day.holiday_name }}</div>{% endif %}
         {% for item in day.schedules %}
           <div class="event-chip {{ item.status }}">
-            {{ item.schedule_time or '시간미정' }} {{ item.title }}
+            {{ item.schedule_time or ('' if item.log_id else '시간미정') }} {% if item.log_id %}{{ item.student_name }} · {% endif %}{{ item.title }}
           </div>
         {% endfor %}
         {% if day.extra_count > 0 %}
@@ -163,7 +163,7 @@
           {% endif %}
         </td>
         <td>{{ row.title }}</td>
-        <td>{{ '예정' if row.status == 'planned' else '기록함' }}</td>
+        <td>{% if row.status == 'planned' %}예정{% elif row.log_id %}기록함 <span class="badge">일정 없이 쓴 기록</span>{% else %}기록함{% endif %}</td>
         <td>
           {% if row.status == 'planned' %}
             <a class="btn" href="{{ url_for('new_log', schedule_id=row.id) }}">상담일지 등록</a>
@@ -175,6 +175,8 @@
               <input type="hidden" name="selected_month" value="{{ selected_month }}">
               <button class="btn btn-secondary" type="submit" onclick="return confirm('해당 상담 일정을 삭제할까요?');">일정 삭제</button>
             </form>
+          {% elif row.log_id %}
+            <a href="{{ url_for('edit_log', log_id=row.log_id) }}">기록 보기</a>
           {% else %}
             완료
           {% endif %}

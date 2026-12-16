@@ -129,3 +129,35 @@ def test_new_frame_screens(unlocked, app_module):
 
     # 백업은 설정으로 옮김
     assert "지금 백업 만들기" in unlocked.get("/settings/backup").get_data(as_text=True)
+
+
+def test_logs_without_schedule_show_in_schedule(unlocked, app_module):
+    import sqlite3
+    conn = sqlite3.connect(app_module.DB_PATH)
+    conn.execute("INSERT INTO students(student_no, name, grade, class_no, class_name) VALUES ('10101','홍길동','1','1','1-1')")
+    conn.execute("INSERT INTO students(student_no, name, grade, class_no, class_name) VALUES ('10102','김영희','1','1','1-1')")
+    conn.commit()
+    hong, kim = [r[0] for r in conn.execute("SELECT id FROM students ORDER BY id")]
+    conn.execute(
+        "INSERT INTO counsel_schedules(student_id, schedule_date, schedule_time, title, status, created_at) VALUES (?, '2026-03-04', '3교시', '예약 상담', 'planned', '2026-03-01T00:00:00')",
+        (kim,),
+    )
+    conn.commit()
+    base = {"type": "진로", "main_category": "상담", "sub_category": "개인상담", "media_type": "면담", "_csrf": unlocked.csrf}
+    # 일정 없이 바로 쓴 기록
+    unlocked.post("/logs/new", data={**base, "student_id": str(hong), "date": "2026-03-04", "summary": "복도에서 만난 상담", "counsel_period": "점심시간"})
+    # 같은 날 예정 일정이 있는 학생: 일정에서 들어오지 않아도 그 일정이 완료 처리됨
+    unlocked.post("/logs/new", data={**base, "student_id": str(kim), "date": "2026-03-04", "summary": "예약대로 만남"})
+    assert conn.execute("SELECT status FROM counsel_schedules").fetchone()[0] == "done"
+
+    week = unlocked.get("/schedule?date=2026-03-04").get_data(as_text=True)
+    assert "복도에서 만난 상담" in week and "예약 상담" in week
+    assert "예약대로 만남" not in week  # 일정으로 이미 보이므로 두 번 나오지 않음
+    day = unlocked.get("/schedule?date=2026-03-04").get_data(as_text=True)
+    assert "일정 없이 쓴 기록" in day
+    month = unlocked.get("/schedule?view=month&month=2026-03&date=2026-03-04").get_data(as_text=True)
+    assert "홍길동 · 복도에서 만난 상담" in month
+    # 같은 학생이 같은 날 일정 기록 뒤에 한 번 더 상담해도 두 번째 기록은 따로 보임
+    unlocked.post("/logs/new", data={**base, "student_id": str(kim), "date": "2026-03-04", "summary": "방과후 다시 찾아옴"})
+    week = unlocked.get("/schedule?date=2026-03-04").get_data(as_text=True)
+    assert "방과후 다시 찾아옴" in week and "예약대로 만남" not in week

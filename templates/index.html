@@ -2,7 +2,7 @@
 {% block content %}
 <div class="today-head">
   <h1 class="page-title">{{ today_title }}</h1>
-  <p class="muted">오늘 일정 {{ today_count }}건{% if planned_today %} · 남은 상담 {{ planned_today }}건{% endif %}{% if overdue_schedules %} · 기록 안 된 일정 {{ overdue_schedules | length }}건{% endif %}</p>
+  <p class="muted">오늘 일정 {{ today_count }}건{% if today_logged %} · 일정 없이 쓴 기록 {{ today_logged }}건{% endif %}{% if planned_today %} · 남은 상담 {{ planned_today }}건{% endif %}{% if overdue_schedules %} · 기록 안 된 일정 {{ overdue_schedules | length }}건{% endif %}</p>
 </div>
 
 <div class="today-grid">
@@ -12,14 +12,16 @@
       {% for slot in timetable %}
       {% if slot.rows %}
         {% for item in slot.rows %}
-        <li class="slot{% if item.status != 'planned' %} is-done{% endif %}{% if item.id == next_schedule_id %} is-next{% endif %}">
+        <li class="slot{% if item.status != 'planned' %} is-done{% endif %}{% if item.id and item.id == next_schedule_id %} is-next{% endif %}">
           <span class="slot-label">{{ slot.label }}</span>
           <span class="slot-body">
-            <strong class="pii">{% if item.class_name %}{{ item.class_name }} {% endif %}{{ item.student_name or '학생 미지정' }}{% if item.id == next_schedule_id %} <span class="pill-now">다음</span>{% endif %}</strong>
+            <strong class="pii">{% if item.class_name %}{{ item.class_name }} {% endif %}{{ item.student_name or '학생 미지정' }}{% if item.id and item.id == next_schedule_id %} <span class="pill-now">다음</span>{% endif %}</strong>
             <span class="slot-sub pii">{{ item.title }}</span>
           </span>
           {% if item.status == 'planned' %}
           <a class="slot-action" href="{{ url_for('new_log', schedule_id=item.id) }}">기록 쓰기</a>
+          {% elif item.log_id %}
+          <a class="slot-done" href="{{ url_for('edit_log', log_id=item.log_id) }}">✓ 기록함</a>
           {% else %}
           <span class="slot-done">✓ 기록함</span>
           {% endif %}

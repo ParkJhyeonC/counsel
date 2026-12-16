@@ -3,10 +3,11 @@
 {% block content %}
 <section class="card student-head">
   <div class="student-title">
-    <h1>{{ student.name }}</h1>
+    <h1>{{ student.name }}{% if student.status and student.status != '재학' %} <span class="badge">{{ student.status }}</span>{% endif %}</h1>
     <p class="muted">
       {% if student.grade %}{{ student.grade }}학년 {{ student.class_no or '-' }}반{% else %}{{ student.class_name or '학년/반 미입력' }}{% endif %}
       · 학번 {{ student.student_no }}
+      {% if student.school_year %}<small>({{ student.school_year }}학년도)</small>{% endif %}
       {% if student.homeroom_teacher %}· 담임 {{ student.homeroom_teacher }}{% endif %}
       {% if student.phone %}· 📱 {{ student.phone }}{% endif %}
       {% if student.guardian_phone %}· 보호자 {{ student.guardian_phone }}{% endif %}
@@ -113,6 +114,11 @@
         <option value="" {% if not student.gender %}selected{% endif %}>-</option>
         <option value="남" {% if student.gender == '남' %}selected{% endif %}>남</option>
         <option value="여" {% if student.gender == '여' %}selected{% endif %}>여</option>
+      </select>
+    </label>
+    <label>상태
+      <select name="status">
+        {% for st in ['재학', '졸업', '전학', '기타'] %}<option value="{{ st }}" {% if (student.status or '재학') == st %}selected{% endif %}>{{ st }}</option>{% endfor %}
       </select>
     </label>
     <label>학생 연락처 <input name="phone" value="{{ student.phone or '' }}" placeholder="010-0000-0000"></label>

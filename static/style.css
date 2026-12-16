@@ -322,3 +322,11 @@ table.compact td, table.compact th { padding: .35rem .5rem; }
   .event-chip { display: none; }
   .log-summary { display: none; }
 }
+
+.badge-warn { background: var(--warn-weak); color: var(--warn); }
+.promo-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: .6rem; margin: .8rem 0; }
+.promo-summary div { border: 1px solid var(--border); border-radius: var(--radius-md); padding: .6rem .8rem; }
+.promo-summary strong { display: block; font-size: 1.4rem; }
+.promo-list { max-height: 320px; overflow-y: auto; }
+.stack > .btn, .stack > button { align-self: flex-start; }
+.card > h2 { margin-bottom: .5rem; }

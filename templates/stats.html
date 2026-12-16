@@ -15,7 +15,8 @@
       </select>
     </label>
     <button class="btn" type="submit">월간 통계 엑셀(나이스 업로드용)</button>
-    <a class="btn btn-secondary" href="{{ url_for('stats_annual_ledger', year=selected_year) }}" target="_blank">{{ selected_year }}년 개인상담 운영대장</a>
+    <a class="btn btn-secondary" href="{{ url_for('stats_annual_ledger', year=school_year, basis='school') }}" target="_blank">{{ school_year }}학년도 운영대장</a>
+    <a class="btn btn-ghost" href="{{ url_for('stats_annual_ledger', year=selected_year, basis='calendar') }}" target="_blank">{{ selected_year }}년(1~12월) 운영대장</a>
   </form>
   <p class="muted small">나이스 엑셀의 '학년도'는 3월~다음해 2월 기준으로 자동 계산됩니다. 성별은 학생 정보에 입력한 값이 들어갑니다.</p>
 </section>

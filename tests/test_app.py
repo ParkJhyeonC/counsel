@@ -175,3 +175,94 @@ def test_password_lock():
 def test_school_year():
     assert counsel.school_year_of("2027-02-10") == 2026
     assert counsel.school_year_of("2026-03-02") == 2026
+
+
+# ---------------------------------------------------------------- 새 학년도 진급
+
+
+def roster(sheets):
+    wb = Workbook()
+    wb.remove(wb.active)
+    for title, names in sheets.items():
+        ws = wb.create_sheet(title)
+        for i, n in enumerate(names, 1):
+            ws.append([i, n])
+    buf = BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+def promote(client, sheets, year, assign=None):
+    r = client.post("/students/promotion", data={"student_excel": (roster(sheets), "r.xlsx"), "new_year": str(year)},
+                    content_type="multipart/form-data")
+    token = re.search(r'name="token" value="([0-9a-f]+)"', r.get_data(as_text=True)).group(1)
+    data = {"token": token, "new_year": str(year)}
+    data.update(assign or {})
+    return client.post("/students/promotion/apply", data=data, follow_redirects=True)
+
+
+def test_promotion_keeps_history_and_graduates(client):
+    # 다른 테스트와 섞이지 않도록 학년 7~9를 '1~3학년'처럼 쓰지 않고, 고유 이름 사용
+    client.post("/students", data={"form_action": "import_excel", "student_excel": (roster({
+        "1-5": ["진급가람"], "2-5": ["진급나래"], "3-5": ["졸업다온"],
+    }), "a.xlsx")}, content_type="multipart/form-data")
+    ids = {r["name"]: r["id"] for r in db_rows("SELECT id, name FROM students WHERE name IN ('진급가람','진급나래','졸업다온')")}
+    client.post("/logs/new", data=log_payload(ids["진급나래"], date="2026-10-01"))
+
+    promote(client, {"1-5": ["신입라온"], "2-5": ["진급가람"], "3-5": ["진급나래"]}, 2099)
+
+    s = {r["name"]: r for r in db_rows("SELECT * FROM students WHERE name IN ('진급가람','진급나래','졸업다온','신입라온')")}
+    assert (s["진급가람"]["grade"], s["진급가람"]["student_no"], s["진급가람"]["school_year"]) == ("2", "20501", "2099")
+    assert (s["진급나래"]["grade"], s["진급나래"]["student_no"]) == ("3", "30501")
+    assert s["졸업다온"]["status"] == "졸업" and s["졸업다온"]["student_no"].endswith("-30501")
+    assert s["신입라온"]["student_no"] == "10501"
+    # 기록은 같은 학생에게 남고, 상담 당시 학년(2학년)이 유지됨
+    log = db_rows("SELECT student_id, grade_at FROM counsel_logs WHERE student_id = ?", (ids["진급나래"],))[0]
+    assert log["grade_at"] == "2"
+    assert any("before_promotion" in p.name for p in counsel.list_backup_files())
+
+
+def test_promotion_same_name_choice(client):
+    client.post("/students", data={"form_action": "import_excel", "student_excel": (roster({"1-6": ["동명이인", "동명이인"]}), "a.xlsx")},
+                content_type="multipart/form-data")
+    first, second = [r["id"] for r in db_rows("SELECT id FROM students WHERE name = '동명이인' ORDER BY student_no")]
+    # 두 번째 학생(10602)이 2-7반, 첫 번째 학생(10601)이 2-6반이 되도록 교사가 직접 고름
+    promote(client, {"2-6": ["동명이인"], "2-7": ["동명이인"]}, 2098, assign={"assign_1": str(second)})
+    got = {r["id"]: r["student_no"] for r in db_rows("SELECT id, student_no FROM students WHERE name = '동명이인'")}
+    assert got == {first: "20601", second: "20701"}
+
+
+# ---------------------------------------------------------------- 백업 암호화 / 복원
+
+
+def test_encrypted_backup_and_restore(client):
+    sid = make_student(client, "90100", "복원대상")
+    client.post("/logs/new", data=log_payload(sid, summary="복원될 기록"))
+    client.post("/settings", data={"action": "set_backup_password", "backup_password": "secret12", "backup_password_confirm": "secret12"})
+    try:
+        backup = sorted(counsel.BACKUP_DIR.glob("*_enc.zip"))[-1]
+        client.post(f"/students/{sid}/delete", data={"confirm_name": "복원대상"})
+        assert not db_rows("SELECT id FROM students WHERE student_no = '90100'")
+
+        r = client.post("/backup/restore", data={"filename": backup.name, "password": "wrong!"}, follow_redirects=True)
+        assert "비밀번호가 맞지 않습니다" in r.get_data(as_text=True)
+        assert not db_rows("SELECT id FROM students WHERE student_no = '90100'")
+
+        client.post("/backup/restore", data={"filename": backup.name, "password": "secret12"})
+        assert db_rows("SELECT summary FROM counsel_logs l JOIN students s ON s.id = l.student_id WHERE s.student_no = '90100'")[0]["summary"] == "복원될 기록"
+    finally:
+        client.post("/settings", data={"action": "clear_backup_password"})
+
+
+def test_restore_rejects_path_traversal(client):
+    import zipfile
+
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.write(counsel.DB_PATH, "counsel.db")
+        z.writestr("uploads/../../evil.txt", "x")
+    buf.seek(0)
+    r = client.post("/backup/restore", data={"backup_file": (buf, "evil.zip")}, content_type="multipart/form-data", follow_redirects=True)
+    assert "허용되지 않는 항목" in r.get_data(as_text=True)
+    assert not (Path(_TMP) / "evil.txt").exists()

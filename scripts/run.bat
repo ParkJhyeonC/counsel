@@ -35,8 +35,14 @@ rem Install packages only when requirements.txt changed (fast start, works offli
 fc /b "%ROOT_DIR%\requirements.txt" "%STAMP%" >nul 2>nul
 if errorlevel 1 (
   echo [INFO] Installing packages...
-  "%VENV_DIR%\Scripts\python.exe" -m pip install --disable-pip-version-check -q -r "%ROOT_DIR%\requirements.txt" || goto :error
-  copy /y "%ROOT_DIR%\requirements.txt" "%STAMP%" >nul
+  "%VENV_DIR%\Scripts\python.exe" -m pip install --disable-pip-version-check -q -r "%ROOT_DIR%\requirements.txt"
+  if errorlevel 1 (
+    rem Offline etc.: start anyway if the core packages are already there
+    "%VENV_DIR%\Scripts\python.exe" -c "import flask, openpyxl" >nul 2>nul || goto :error
+    echo [WARN] Package install failed - no internet? Starting with installed packages; will retry next time.
+  ) else (
+    copy /y "%ROOT_DIR%\requirements.txt" "%STAMP%" >nul
+  )
 )
 
 echo [INFO] Starting... the browser will open automatically.

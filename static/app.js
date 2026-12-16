@@ -59,7 +59,7 @@
     if (!q) {
       // 검색어가 없으면 최근 상담한 학생 순
       return list
-        .filter((s) => s.last_date)
+        .filter((s) => s.last_date && s.active !== false)
         .sort((a, b) => (a.last_date < b.last_date ? 1 : -1))
         .slice(0, 8);
     }
@@ -81,7 +81,7 @@
           if (s.name === t) score += 6; else if (idx === 0) score += 4; else if (idx > 0) score += 2; else { ok = false; break; }
         }
       }
-      if (ok) scored.push({ s, score });
+      if (ok) scored.push({ s, score: s.active === false ? score - 10 : score });
     }
     scored.sort((a, b) => b.score - a.score || (a.s.last_date < b.s.last_date ? 1 : -1));
     return scored.slice(0, 12).map((x) => x.s);
@@ -368,7 +368,19 @@
     });
   }
 
+  // 주소의 #아이디가 접힌 상자(details)를 가리키면 펼친다(예: /students#import)
+  function openHashTarget() {
+    if (!location.hash) return;
+    let el = null;
+    try { el = document.querySelector(location.hash); } catch (e) { return; }
+    if (!el) return;
+    const det = el.tagName === 'DETAILS' ? el : el.closest('details');
+    if (det && !det.open) { det.open = true; el.scrollIntoView({ block: 'start' }); }
+  }
+  window.addEventListener('hashchange', openHashTarget);
+
   document.addEventListener('DOMContentLoaded', () => {
+    openHashTarget();
     clearSubmittedDraft();
     addCsrfInputs(document);
     document.querySelectorAll('.student-picker').forEach(initPicker);

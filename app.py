@@ -37,6 +37,11 @@ from flask import (
 from openpyxl import Workbook, load_workbook
 from werkzeug.security import check_password_hash, generate_password_hash
 
+try:  # 백업 암호화(AES zip). 설치되지 않았으면 암호 없이 백업한다.
+    import pyzipper
+except ImportError:  # pragma: no cover - 설치 환경에 따라 다름
+    pyzipper = None
+
 BASE_DIR = Path(__file__).resolve().parent
 ALLOWED_EXTENSIONS = {"pdf", "png", "jpg", "jpeg", "doc", "docx", "hwp", "hwpx", "txt", "xlsx", "xls"}
 
@@ -49,6 +54,8 @@ DB_PATH = DATA_DIR / "counsel.db"
 UPLOAD_DIR = DATA_DIR / "uploads"
 BACKUP_DIR = DATA_DIR / "backups"
 SECRET_KEY_PATH = DATA_DIR / ".secret_key"
+PROMO_DIR = DATA_DIR / "tmp"
+BACKUP_PASSWORD_PATH = DATA_DIR / ".backup_password"
 MAX_BACKUP_FILES = 20
 
 DEFAULT_HOST = os.environ.get("COUNSEL_HOST", "127.0.0.1")
@@ -146,6 +153,15 @@ def school_year_of(date_text: str) -> int:
     """한국 학교 학년도: 3월~다음해 2월."""
     d = date.fromisoformat(date_text[:10])
     return d.year if d.month >= 3 else d.year - 1
+
+
+def current_school_year() -> int:
+    return school_year_of(today().isoformat())
+
+
+ACTIVE_STATUS = "재학"
+STUDENT_STATUSES = ["재학", "졸업", "전학", "기타"]
+ACTIVE_SQL = "(s.status IS NULL OR s.status = '재학')"
 
 
 def safe_next_url(default: str) -> str:
@@ -303,7 +319,7 @@ def create_app() -> Flask:
     def api_students():
         rows = query_db(
             """
-            SELECT s.id, s.student_no, s.name, s.grade, s.class_no, s.class_name,
+            SELECT s.id, s.student_no, s.name, s.grade, s.class_no, s.class_name, s.status,
                    MAX(l.date) AS last_date, COUNT(l.id) AS log_count
             FROM students s
             LEFT JOIN counsel_logs l ON l.student_id = s.id
@@ -322,6 +338,7 @@ def create_app() -> Flask:
                     "label": student_label(r),
                     "last_date": r["last_date"] or "",
                     "log_count": r["log_count"],
+                    "active": r["status"] in (None, "", ACTIVE_STATUS),
                 }
                 for r in rows
             ]
@@ -352,6 +369,23 @@ def create_app() -> Flask:
                 else:
                     delete_setting("app_password_hash")
                     flash("접속 비밀번호를 해제했습니다.")
+            elif action in {"set_backup_password", "clear_backup_password"}:
+                if action == "set_backup_password":
+                    new_pw = request.form.get("backup_password", "")
+                    if len(new_pw) < 6:
+                        flash("백업 비밀번호는 6자 이상으로 정해 주세요.", "error")
+                        return redirect(url_for("settings") + "#backup")
+                    if new_pw != request.form.get("backup_password_confirm", ""):
+                        flash("백업 비밀번호 확인이 일치하지 않습니다.", "error")
+                        return redirect(url_for("settings") + "#backup")
+                    set_backup_password(new_pw)
+                    name = create_backup_archive(trigger="manual")
+                    flash(f"백업 비밀번호를 설정했습니다. 앞으로 백업은 암호화됩니다. 첫 암호화 백업: {name}")
+                    flash("백업 비밀번호를 꼭 따로 적어 두세요. 잊으면 암호화된 백업은 아무도 열 수 없습니다.", "error")
+                else:
+                    set_backup_password("")
+                    flash("백업 암호화를 껐습니다. 이후 백업은 암호 없이 저장됩니다.")
+                return redirect(url_for("settings") + "#backup")
             elif action == "backup_dir":
                 extra = request.form.get("backup_extra_dir", "").strip()
                 if extra and not Path(extra).is_dir():
@@ -370,6 +404,8 @@ def create_app() -> Flask:
             backup_files=list_backup_files(),
             backup_extra_dir=get_setting("backup_extra_dir") or "",
             data_dir=str(DATA_DIR),
+            backup_password_set=bool(get_backup_password()),
+            encryption_available=pyzipper is not None,
         )
 
     @app.route("/backup/create", methods=["POST"])
@@ -377,6 +413,35 @@ def create_app() -> Flask:
         backup_name = create_backup_archive(trigger="manual")
         flash(f"백업 파일을 생성했습니다: {backup_name}")
         return redirect(safe_next_url(url_for("settings")))
+
+    @app.route("/backup/restore", methods=["POST"])
+    def restore_backup():
+        password = request.form.get("password", "")
+        filename = request.form.get("filename", "").strip()
+        upload = request.files.get("backup_file")
+        tmp_upload = None
+        if upload and upload.filename:
+            tmp_upload = BACKUP_DIR / f".upload_{uuid.uuid4().hex}.zip"
+            upload.save(tmp_upload)
+            path = tmp_upload
+            label = upload.filename
+        elif filename and re.fullmatch(r"counsel_backup_[\w\-]+\.zip", filename) and (BACKUP_DIR / filename).is_file():
+            path = BACKUP_DIR / filename
+            label = filename
+        else:
+            flash("복원할 백업 파일을 선택해 주세요.", "error")
+            return redirect(url_for("settings") + "#restore")
+        g.db.close()
+        try:
+            result = restore_backup_archive(path, password)
+            flash(f"{label} 으로 복원했습니다(첨부파일 {result['files']}개). 복원 직전 상태도 백업해 두었습니다.")
+        except RestoreError as exc:
+            flash(str(exc), "error")
+        finally:
+            g.db = get_db()
+            if tmp_upload:
+                tmp_upload.unlink(missing_ok=True)
+        return redirect(url_for("settings") + "#restore")
 
     @app.route("/backup/download/<path:filename>")
     def download_backup(filename: str):
@@ -583,6 +648,7 @@ def create_app() -> Flask:
             type_stats=type_stats,
             total_count=total_count,
             selected_year_count=selected_year_count,
+            school_year=current_school_year() if selected_year == str(today().year) else selected_year,
         )
 
     @app.route("/stats/neis-monthly-export")
@@ -603,7 +669,7 @@ def create_app() -> Flask:
             """
             SELECT l.id, l.date, l.type, l.summary, l.detail, l.duration_minutes,
                    l.main_category, l.sub_category, l.media_type,
-                   s.student_no, s.grade, s.gender
+                   s.student_no, COALESCE(l.grade_at, s.grade) AS grade, s.gender
             FROM counsel_logs l
             JOIN students s ON s.id = l.student_id
             WHERE substr(l.date, 1, 7) = ?
@@ -667,26 +733,39 @@ def create_app() -> Flask:
 
     @app.route("/stats/annual-ledger")
     def stats_annual_ledger() -> str:
-        selected_year = request.args.get("year", str(today().year)).strip()
+        selected_year = request.args.get("year", "").strip()
+        basis = request.args.get("basis", "school")
         if not selected_year.isdigit():
-            selected_year = str(today().year)
+            selected_year = str(current_school_year() if basis == "school" else today().year)
+        year = int(selected_year)
+        if basis == "school":
+            start, end = f"{year}-03-01", f"{year + 1}-03-01"
+            title = f"{year}학년도"
+            period = f"{year}.3.1. ~ {year + 1}.2.말"
+        else:
+            start, end = f"{year}-01-01", f"{year + 1}-01-01"
+            title = f"{year}년"
+            period = f"{year}.1.1. ~ {year}.12.31."
 
         rows = query_db(
             """
             SELECT l.id, l.date, l.type, l.summary, l.detail, l.action_plan,
-                   l.counsel_period, l.duration_minutes,
-                   s.name AS student_name, s.grade, s.class_no
+                   l.counsel_period, l.duration_minutes, l.sub_category,
+                   s.name AS student_name,
+                   COALESCE(l.grade_at, s.grade) AS grade, COALESCE(l.class_no_at, s.class_no) AS class_no
             FROM counsel_logs l
             JOIN students s ON s.id = l.student_id
-            WHERE substr(l.date, 1, 4) = ?
+            WHERE l.date >= ? AND l.date < ?
             ORDER BY l.date ASC, l.created_at ASC
             """,
-            (selected_year,),
+            (start, end),
         )
 
         return render_template(
             "stats_annual_ledger_print.html",
             selected_year=selected_year,
+            title=title,
+            period=period,
             rows=rows,
             printed_at=datetime.now().strftime("%Y-%m-%d %H:%M"),
         )
@@ -905,10 +984,12 @@ def create_app() -> Flask:
                     try:
                         new_id = execute_db(
                             """
-                            INSERT INTO students(student_no, name, grade, class_no, class_name, homeroom_teacher, gender, phone, guardian_phone, note)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            INSERT INTO students(student_no, name, grade, class_no, class_name, homeroom_teacher, gender, phone, guardian_phone, note,
+                                                 school_year, status)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '재학')
                             """,
-                            (student_no, name, grade or None, class_no or None, class_name or None, homeroom_teacher or None, gender or None, phone, guardian_phone, note),
+                            (student_no, name, grade or None, class_no or None, class_name or None, homeroom_teacher or None, gender or None, phone, guardian_phone, note,
+                             str(current_school_year())),
                         )
                         flash(f"{name} 학생을 등록했습니다.")
                         if request.form.get("after") == "log":
@@ -921,9 +1002,19 @@ def create_app() -> Flask:
         grade_f = request.args.get("grade", "").strip()
         class_f = request.args.get("class_no", "").strip()
         sort = request.args.get("sort", "class")
+        status_f = request.args.get("status", "active")
+        sy = str(current_school_year())
 
         where = []
         params: list[Any] = []
+        if status_f == "active":
+            where.append(ACTIVE_SQL)
+        elif status_f == "stale":
+            where.append(f"{ACTIVE_SQL} AND (s.school_year IS NULL OR s.school_year != ?)")
+            params.append(sy)
+        elif status_f in STUDENT_STATUSES:
+            where.append("s.status = ?")
+            params.append(status_f)
         if q:
             where.append("(s.student_no LIKE ? OR s.name LIKE ? OR s.class_name LIKE ? OR s.homeroom_teacher LIKE ?)")
             params += [f"%{q}%"] * 4
@@ -940,6 +1031,7 @@ def create_app() -> Flask:
         student_rows = query_db(
             f"""
             SELECT s.id, s.student_no, s.name, s.grade, s.class_no, s.class_name, s.homeroom_teacher,
+                   s.status, s.school_year,
                    MAX(l.date) AS last_date, COUNT(l.id) AS log_count
             FROM students s
             LEFT JOIN counsel_logs l ON l.student_id = s.id
@@ -949,9 +1041,16 @@ def create_app() -> Flask:
             """,
             tuple(params),
         )
-        all_rows = query_db("SELECT grade, class_no FROM students")
+        all_rows = query_db(f"SELECT grade, class_no FROM students s WHERE {ACTIVE_SQL}")
         grades, grade_class_map = get_grade_class_filters(all_rows)
         total_students = len(all_rows)
+        status_counts = {
+            "stale": query_db(
+                f"SELECT COUNT(*) AS c FROM students s WHERE {ACTIVE_SQL} AND (s.school_year IS NULL OR s.school_year != ?)",
+                (sy,), one=True,
+            )["c"],
+            "inactive": query_db(f"SELECT COUNT(*) AS c FROM students s WHERE NOT {ACTIVE_SQL}", one=True)["c"],
+        }
         return render_template(
             "students.html",
             students=student_rows,
@@ -959,10 +1058,76 @@ def create_app() -> Flask:
             grade_f=grade_f,
             class_f=class_f,
             sort=sort,
+            status_f=status_f,
+            status_counts=status_counts,
+            student_statuses=STUDENT_STATUSES,
+            current_sy=sy,
+            # 1~4월: 올해 학년도(3월 전후 진급 작업), 5~12월: 다음 학년도
+            promo_year=today().year if today().month <= 4 else today().year + 1,
             grades=grades,
             grade_class_map=grade_class_map,
             total_students=total_students,
         )
+
+    @app.route("/students/promotion", methods=["POST"])
+    def promotion_preview():
+        excel_file = request.files.get("student_excel")
+        if not excel_file or not excel_file.filename:
+            flash("새 학년도 명렬표 엑셀 파일을 선택해 주세요.", "error")
+            return redirect(url_for("students") + "#promotion")
+        try:
+            parsed = parse_roster(excel_file.stream)
+        except Exception as exc:  # noqa: BLE001
+            flash(f"엑셀을 읽지 못했습니다: {exc}", "error")
+            return redirect(url_for("students") + "#promotion")
+        if not parsed["rows"]:
+            flash("명렬표에서 학생을 찾지 못했습니다. 시트 이름(1-3)과 A열 번호·B열 이름을 확인해 주세요.", "error")
+            return redirect(url_for("students") + "#promotion")
+        year_text = request.form.get("new_year", "").strip()
+        new_year = int(year_text) if year_text.isdigit() else today().year
+        token = secrets.token_hex(12)
+        PROMO_DIR.mkdir(parents=True, exist_ok=True)
+        for old in PROMO_DIR.glob("promo_*.json"):
+            old.unlink(missing_ok=True)  # 이전 미리보기 정리
+        (PROMO_DIR / f"promo_{token}.json").write_text(json.dumps(parsed, ensure_ascii=False), encoding="utf-8")
+        plan = plan_promotion(parsed["rows"], new_year)
+        return render_template("promotion_preview.html", plan=plan, parsed=parsed, token=token, new_year=new_year)
+
+    @app.route("/students/promotion/apply", methods=["POST"])
+    def promotion_apply():
+        token = request.form.get("token", "")
+        year_text = request.form.get("new_year", "")
+        path = PROMO_DIR / f"promo_{token}.json"
+        if not re.fullmatch(r"[0-9a-f]{24}", token) or not path.exists() or not year_text.isdigit():
+            flash("미리보기가 만료되었습니다. 명렬표를 다시 올려 주세요.", "error")
+            return redirect(url_for("students") + "#promotion")
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+        backup_name = create_backup_archive(trigger="before_promotion")
+        overrides = {
+            int(k[len("assign_"):]): v
+            for k, v in request.form.items()
+            if k.startswith("assign_") and k[len("assign_"):].isdigit() and v
+        }
+        plan = apply_promotion(parsed["rows"], int(year_text), overrides)
+        path.unlink(missing_ok=True)
+        flash(
+            f"{year_text}학년도 진급 처리 완료: 진급·유지 {len(plan['matches'])}명, 신입·전입 {len(plan['new'])}명, "
+            f"졸업 {len(plan['graduating'])}명. (적용 전 백업: {backup_name})"
+        )
+        if plan["ambiguous"]:
+            flash(
+                "동명이인이라 자동으로 정하지 못한 학생: "
+                + ", ".join(f"{a['row']['grade']}-{a['row']['class_no']} {a['row']['name']}" for a in plan["ambiguous"])
+                + ". 학생 페이지 > 정보 수정에서 학번·학년·반을 직접 바꿔 주세요.",
+                "error",
+            )
+        if plan["missing"]:
+            flash(
+                f"새 명렬표에 없는 재학생 {len(plan['missing'])}명은 그대로 두었습니다(전학·유예 등). "
+                "'지난 학년도' 필터로 확인해 상태를 바꿔 주세요."
+            )
+            return redirect(url_for("students", status="stale"))
+        return redirect(url_for("students"))
 
     # ------------------------------------------------------------------ 상담일지
     @app.route("/logs/quick", methods=["POST"])
@@ -980,13 +1145,15 @@ def create_app() -> Flask:
         execute_db(
             """
             INSERT INTO counsel_logs(student_id, date, type, summary, detail, action_plan,
-                main_category, sub_category, media_type, counsel_period, duration_minutes, next_date, created_at)
-            VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, NULL, ?, NULL, ?)
+                main_category, sub_category, media_type, counsel_period, duration_minutes, next_date, created_at,
+                grade_at, class_no_at)
+            VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, NULL, ?, NULL, ?, ?, ?)
             """,
             (
                 student["id"], today().isoformat(), log_type, summary, detail,
                 defaults["main_category"], defaults["sub_category"], defaults["media_type"],
                 int(duration) if str(duration).isdigit() else None, now_iso(),
+                student["grade"], student["class_no"],
             ),
         )
         flash(f"{student['name']} 학생 상담을 기록했습니다.")
@@ -1048,9 +1215,10 @@ def create_app() -> Flask:
                     INSERT INTO counsel_logs(
                         student_id, date, type, summary, detail, action_plan,
                         main_category, sub_category, media_type,
-                        counsel_period, duration_minutes, next_date, schedule_id, created_at
+                        counsel_period, duration_minutes, next_date, schedule_id, created_at,
+                        grade_at, class_no_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         int(values["student_id"]),
@@ -1067,6 +1235,7 @@ def create_app() -> Flask:
                         values["next_date"] or None,
                         prefill_schedule["id"] if prefill_schedule else None,
                         now_iso(),
+                        *student_snapshot(int(values["student_id"])),
                     ),
                 )
                 save_attachments(log_id, request.files.getlist("attachments"))
@@ -1148,6 +1317,11 @@ def create_app() -> Flask:
                         log_id,
                     ),
                 )
+                if int(values["student_id"]) != log_row["student_id"]:
+                    execute_db(
+                        "UPDATE counsel_logs SET grade_at = ?, class_no_at = ? WHERE id = ?",
+                        (*student_snapshot(int(values["student_id"])), log_id),
+                    )
                 remove_ids = [int(x) for x in request.form.getlist("delete_attachment") if x.isdigit()]
                 for att_id in remove_ids:
                     row = query_db("SELECT file_path FROM attachments WHERE id = ? AND log_id = ?", (att_id, log_id), one=True)
@@ -1208,8 +1382,10 @@ def create_app() -> Flask:
 
         fields = {
             k: request.form.get(k, "").strip()
-            for k in ("student_no", "name", "grade", "class_no", "homeroom_teacher", "gender", "phone", "guardian_phone", "note")
+            for k in ("student_no", "name", "grade", "class_no", "homeroom_teacher", "gender", "phone", "guardian_phone", "note", "status")
         }
+        if fields["status"] not in STUDENT_STATUSES:
+            fields["status"] = ACTIVE_STATUS
         if not fields["student_no"] or not fields["name"]:
             flash("학번과 이름은 비워둘 수 없습니다.", "error")
             return redirect(url_for("student_detail", student_id=student_id))
@@ -1220,13 +1396,16 @@ def create_app() -> Flask:
                 """
                 UPDATE students
                 SET student_no = ?, name = ?, grade = ?, class_no = ?, class_name = ?, homeroom_teacher = ?,
-                    gender = ?, phone = ?, guardian_phone = ?, note = ?
+                    gender = ?, phone = ?, guardian_phone = ?, note = ?, status = ?,
+                    school_year = CASE WHEN ? = '재학' AND (grade IS NOT ? OR class_no IS NOT ?) THEN ? ELSE school_year END
                 WHERE id = ?
                 """,
                 (
                     fields["student_no"], fields["name"], fields["grade"] or None, fields["class_no"] or None, class_name,
                     fields["homeroom_teacher"] or None, fields["gender"] or None, fields["phone"], fields["guardian_phone"],
-                    fields["note"], student_id,
+                    fields["note"], fields["status"],
+                    fields["status"], fields["grade"] or None, fields["class_no"] or None, str(current_school_year()),
+                    student_id,
                 ),
             )
             flash("학생 정보를 수정했습니다.")
@@ -1510,6 +1689,20 @@ def init_db() -> None:
         add_column_if_missing(conn, "counsel_logs", "duration_minutes", "INTEGER")
         add_column_if_missing(conn, "counsel_logs", "schedule_id", "INTEGER")
         add_column_if_missing(conn, "counsel_schedules", "source_log_id", "INTEGER")
+        add_column_if_missing(conn, "students", "status", "TEXT")
+        if add_column_if_missing(conn, "students", "school_year", "TEXT"):
+            conn.execute("UPDATE students SET school_year = ?", (str(current_school_year()),))
+        added_grade = add_column_if_missing(conn, "counsel_logs", "grade_at", "TEXT")
+        add_column_if_missing(conn, "counsel_logs", "class_no_at", "TEXT")
+        if added_grade:
+            # 상담 당시 학년/반 기록(진급 후에도 통계·대장에 당시 학년이 나오도록). 기존 기록은 현재 값으로 채움.
+            conn.execute(
+                """
+                UPDATE counsel_logs SET
+                    grade_at = (SELECT grade FROM students s WHERE s.id = counsel_logs.student_id),
+                    class_no_at = (SELECT class_no FROM students s WHERE s.id = counsel_logs.student_id)
+                """
+            )
         conn.executescript(
             """
             CREATE INDEX IF NOT EXISTS idx_logs_student_date ON counsel_logs(student_id, date);
@@ -1522,11 +1715,13 @@ def init_db() -> None:
     conn.close()
 
 
-def add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, col_type: str) -> None:
+def add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, col_type: str) -> bool:
     rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
     existing = {row[1] for row in rows}
     if column not in existing:
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
+        return True
+    return False
 
 
 def query_db(query: str, params: tuple[Any, ...] = (), one: bool = False):
@@ -1574,7 +1769,8 @@ def get_csrf_token() -> str:
 def get_student(student_id: int) -> sqlite3.Row | None:
     return query_db(
         """
-        SELECT id, student_no, name, grade, class_no, class_name, homeroom_teacher, gender, phone, guardian_phone, note
+        SELECT id, student_no, name, grade, class_no, class_name, homeroom_teacher, gender, phone, guardian_phone, note,
+               status, school_year
         FROM students WHERE id = ?
         """,
         (student_id,),
@@ -1589,7 +1785,16 @@ def student_label(row) -> str:
         prefix = f"{grade}-{class_no}"
     else:
         prefix = row["class_name"] or ""
-    return f"{prefix} {row['name']}".strip()
+    label = f"{prefix} {row['name']}".strip()
+    status = row["status"] if "status" in row.keys() else None
+    if status and status != ACTIVE_STATUS:
+        label += f" ({status})"
+    return label
+
+
+def student_snapshot(student_id: int) -> tuple[str | None, str | None]:
+    row = query_db("SELECT grade, class_no FROM students WHERE id = ?", (student_id,), one=True)
+    return (row["grade"], row["class_no"]) if row else (None, None)
 
 
 def get_log_defaults() -> dict[str, str]:
@@ -1729,18 +1934,17 @@ def parse_homeroom_teacher(ws) -> str:
 NAME_PATTERN = re.compile(r"[가-힣A-Za-z][가-힣A-Za-z\s·.\-]{0,29}")
 
 
-def import_students_from_excel(file_stream) -> dict[str, Any]:
+def parse_roster(file_stream) -> dict[str, Any]:
+    """명렬표 엑셀을 읽어 학생 행 목록으로 만든다. 시트 이름 '1-3', A열 번호, B열 이름."""
     wb = load_workbook(file_stream, data_only=True)
-    result: dict[str, Any] = {"inserted": 0, "updated": 0, "skipped": 0, "conflicts": [], "bad_sheets": []}
-
+    parsed: dict[str, Any] = {"rows": [], "skipped": 0, "bad_sheets": []}
     for ws in wb.worksheets:
         grade, class_no = parse_grade_class_from_text(ws.title)
         if not grade or not class_no:
-            result["bad_sheets"].append(ws.title)
+            parsed["bad_sheets"].append(ws.title)
             continue
+        grade, class_no = str(int(grade)), str(int(class_no))
         teacher = parse_homeroom_teacher(ws)
-        class_name = f"{grade}-{class_no}"
-
         for row in ws.iter_rows(min_row=1, max_col=3, values_only=True):
             if len(row) < 2:
                 continue
@@ -1754,31 +1958,185 @@ def import_students_from_excel(file_stream) -> dict[str, Any]:
                 continue  # 머리글/빈 줄
             name = re.sub(r"\s+", " ", str(raw_name)).strip()
             if not NAME_PATTERN.fullmatch(name) or len(name) < 2:
-                result["skipped"] += 1
+                parsed["skipped"] += 1
                 continue
-
             no = int(no_text)
-            student_no = f"{grade}{int(class_no):02d}{no:02d}"
+            parsed["rows"].append(
+                {
+                    "idx": len(parsed["rows"]),
+                    "grade": grade,
+                    "class_no": class_no,
+                    "no": no,
+                    "name": name,
+                    "teacher": teacher,
+                    "student_no": f"{grade}{int(class_no):02d}{no:02d}",
+                }
+            )
+    return parsed
 
-            existing = query_db("SELECT id, name FROM students WHERE student_no = ?", (student_no,), one=True)
-            if existing and existing["name"] != name:
-                result["conflicts"].append(f"{student_no}({existing['name']}→{name})")
-                result["skipped"] += 1
-                continue
-            if existing:
-                execute_db(
-                    "UPDATE students SET grade = ?, class_no = ?, class_name = ?, homeroom_teacher = COALESCE(?, homeroom_teacher) WHERE id = ?",
-                    (grade, class_no, class_name, teacher or None, existing["id"]),
-                )
-                result["updated"] += 1
-            else:
-                execute_db(
-                    "INSERT INTO students(student_no, name, grade, class_no, class_name, homeroom_teacher) VALUES (?, ?, ?, ?, ?, ?)",
-                    (student_no, name, grade, class_no, class_name, teacher or None),
-                )
-                result["inserted"] += 1
 
+def import_students_from_excel(file_stream) -> dict[str, Any]:
+    """같은 학년도 안에서 학생 추가/정보 갱신(진급 아님)."""
+    parsed = parse_roster(file_stream)
+    result: dict[str, Any] = {
+        "inserted": 0, "updated": 0, "skipped": parsed["skipped"], "conflicts": [], "bad_sheets": parsed["bad_sheets"],
+    }
+    sy = str(current_school_year())
+    for r in parsed["rows"]:
+        existing = query_db("SELECT id, name FROM students WHERE student_no = ?", (r["student_no"],), one=True)
+        if existing and existing["name"] != r["name"]:
+            result["conflicts"].append(f"{r['student_no']}({existing['name']}→{r['name']})")
+            result["skipped"] += 1
+            continue
+        class_name = f"{r['grade']}-{r['class_no']}"
+        if existing:
+            execute_db(
+                """
+                UPDATE students SET grade = ?, class_no = ?, class_name = ?,
+                    homeroom_teacher = COALESCE(?, homeroom_teacher), school_year = COALESCE(school_year, ?)
+                WHERE id = ?
+                """,
+                (r["grade"], r["class_no"], class_name, r["teacher"] or None, sy, existing["id"]),
+            )
+            result["updated"] += 1
+        else:
+            execute_db(
+                """
+                INSERT INTO students(student_no, name, grade, class_no, class_name, homeroom_teacher, school_year, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, '재학')
+                """,
+                (r["student_no"], r["name"], r["grade"], r["class_no"], class_name, r["teacher"] or None, sy),
+            )
+            result["inserted"] += 1
     return result
+
+
+def plan_promotion(
+    rows: list[dict[str, Any]], new_year: int, max_grade: int = 3, overrides: dict[int, str] | None = None
+) -> dict[str, Any]:
+    """새 학년도 명렬표와 기존 재학생을 이름+학년으로 짝지어 진급 계획을 만든다(DB는 바꾸지 않음)."""
+    active = [
+        dict(r)
+        for r in query_db(
+            f"SELECT s.id, s.student_no, s.name, s.grade, s.class_no, s.school_year FROM students s WHERE {ACTIVE_SQL}"
+        )
+    ]
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for st in active:
+        by_name.setdefault(st["name"], []).append(st)
+
+    used: set[int] = set()
+    plan: dict[str, Any] = {
+        "matches": [], "new": [], "ambiguous": [], "graduating": [], "missing": [],
+        "already_in_year": sum(1 for st in active if st["school_year"] == str(new_year)),
+    }
+    # 미리보기에서 교사가 직접 고른 짝(동명이인) 먼저 반영. 값: 학생 id 또는 "new"
+    by_id = {st["id"]: st for st in active}
+    pending = []
+    for r in rows:
+        choice = (overrides or {}).get(r["idx"], "")
+        if choice == "new":
+            plan["new"].append(r)
+        elif choice.isdigit() and int(choice) in by_id and int(choice) not in used:
+            used.add(int(choice))
+            plan["matches"].append({"row": r, "student": by_id[int(choice)], "kind": "직접 선택"})
+        else:
+            pending.append(r)
+    for tier in ("promote", "same"):
+        next_pending = []
+        for r in pending:
+            g_int = int(r["grade"])
+            want_grade = str(g_int - 1) if tier == "promote" else r["grade"]
+            cands = [
+                c for c in by_name.get(r["name"], [])
+                if c["id"] not in used
+                and (c["grade"] or "") == want_grade
+                # 이미 새 학년도로 옮겨진 학생은 한 번 더 진급시키지 않는다
+                and not (tier == "promote" and c["school_year"] == str(new_year))
+            ]
+            if len(cands) == 1:
+                used.add(cands[0]["id"])
+                plan["matches"].append({"row": r, "student": cands[0], "kind": "진급" if tier == "promote" else "유지"})
+            elif len(cands) > 1:
+                plan["ambiguous"].append({"row": r, "candidates": cands})
+            else:
+                next_pending.append(r)
+        pending = next_pending
+    # 남은 행: 1학년(신입생) 또는 전입생 → 새 학생
+    plan["new"].extend(pending)
+    ambiguous_ids = {c["id"] for a in plan["ambiguous"] for c in a["candidates"]} - used
+    for st in active:
+        if st["id"] in used or st["id"] in ambiguous_ids:
+            continue
+        if st["school_year"] == str(new_year):
+            continue  # 이미 새 학년도 학생(같은 학년도에 다시 올린 경우)
+        if str(st["grade"] or "") == str(max_grade):
+            plan["graduating"].append(st)
+        else:
+            plan["missing"].append(st)
+    return plan
+
+
+def _archived_no(student_no: str, year: str) -> str:
+    base = f"{year}-{student_no}"
+    candidate = base
+    n = 2
+    while query_db("SELECT 1 FROM students WHERE student_no = ?", (candidate,), one=True):
+        candidate = f"{base}-{n}"
+        n += 1
+    return candidate
+
+
+def apply_promotion(rows: list[dict[str, Any]], new_year: int, overrides: dict[int, str] | None = None) -> dict[str, Any]:
+    plan = plan_promotion(rows, new_year, overrides=overrides)
+    prev_year = str(new_year - 1)
+    new_numbers = {m["row"]["student_no"] for m in plan["matches"]} | {r["student_no"] for r in plan["new"]}
+
+    # 1) 짝지어진 학생의 학번을 잠시 비켜 둔다(학번 맞바꾸기 중 UNIQUE 충돌 방지)
+    for m in plan["matches"]:
+        execute_db("UPDATE students SET student_no = ? WHERE id = ?", (f"__tmp_{m['student']['id']}", m["student"]["id"]))
+
+    # 2) 졸업 처리: 학번 앞에 학년도를 붙여 보관(예: 2025-30105)
+    for st in plan["graduating"]:
+        execute_db(
+            "UPDATE students SET status = '졸업', student_no = ? WHERE id = ?",
+            (_archived_no(st["student_no"], st["school_year"] or prev_year), st["id"]),
+        )
+
+    # 3) 새 학번을 이미 쓰고 있는 다른 학생(명렬표에 없는 학생, 졸업/전학생 등)은 학번을 보관용으로 바꾼다
+    for no in new_numbers:
+        holder = query_db("SELECT id, student_no, school_year FROM students WHERE student_no = ?", (no,), one=True)
+        if holder:
+            execute_db(
+                "UPDATE students SET student_no = ? WHERE id = ?",
+                (_archived_no(holder["student_no"], holder["school_year"] or prev_year), holder["id"]),
+            )
+
+    # 4) 진급/유지 학생 갱신
+    for m in plan["matches"]:
+        r = m["row"]
+        execute_db(
+            """
+            UPDATE students SET student_no = ?, grade = ?, class_no = ?, class_name = ?,
+                homeroom_teacher = ?, school_year = ?, status = '재학'
+            WHERE id = ?
+            """,
+            (r["student_no"], r["grade"], r["class_no"], f"{r['grade']}-{r['class_no']}", r["teacher"] or None,
+             str(new_year), m["student"]["id"]),
+        )
+
+    # 5) 신입/전입생 등록
+    for r in plan["new"]:
+        execute_db(
+            """
+            INSERT INTO students(student_no, name, grade, class_no, class_name, homeroom_teacher, school_year, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, '재학')
+            """,
+            (r["student_no"], r["name"], r["grade"], r["class_no"], f"{r['grade']}-{r['class_no']}", r["teacher"] or None,
+             str(new_year)),
+        )
+
+    return plan
 
 
 def get_grade_class_filters(student_rows) -> tuple[list[str], dict[str, list[str]]]:
@@ -1825,10 +2183,30 @@ def prune_old_backups() -> None:
         old_file.unlink(missing_ok=True)
 
 
+def get_backup_password() -> str:
+    try:
+        return BACKUP_PASSWORD_PATH.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def set_backup_password(password: str) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    if password:
+        BACKUP_PASSWORD_PATH.write_text(password, encoding="utf-8")
+    else:
+        BACKUP_PASSWORD_PATH.unlink(missing_ok=True)
+
+
+def backup_encryption_active() -> bool:
+    return bool(pyzipper and get_backup_password())
+
+
 def create_backup_archive(trigger: str = "auto") -> str:
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    backup_name = f"counsel_backup_{timestamp}_{trigger}.zip"
+    password = get_backup_password() if pyzipper else ""
+    backup_name = f"counsel_backup_{timestamp}_{trigger}{'_enc' if password else ''}.zip"
     backup_path = BACKUP_DIR / backup_name
     snapshot_path = BACKUP_DIR / f".snapshot_{uuid.uuid4().hex}.db"
 
@@ -1841,20 +2219,115 @@ def create_backup_archive(trigger: str = "auto") -> str:
                 src.backup(dst)
             src.close()
             dst.close()
-        with zipfile.ZipFile(backup_path, "w", compression=zipfile.ZIP_DEFLATED) as zip_file:
+        if password:
+            # AES-256 zip: 반디집, 7-Zip, 알집 등에서 비밀번호로 열 수 있음
+            zip_file = pyzipper.AESZipFile(backup_path, "w", compression=pyzipper.ZIP_DEFLATED, encryption=pyzipper.WZ_AES)
+            zip_file.setpassword(password.encode("utf-8"))
+        else:
+            zip_file = zipfile.ZipFile(backup_path, "w", compression=zipfile.ZIP_DEFLATED)
+        with zip_file:
             if snapshot_path.exists():
                 zip_file.write(snapshot_path, arcname="counsel.db")
             if UPLOAD_DIR.exists():
                 for file_path in UPLOAD_DIR.rglob("*"):
                     if file_path.is_file():
-                        arcname = Path("uploads") / file_path.relative_to(UPLOAD_DIR)
-                        zip_file.write(file_path, arcname=str(arcname))
+                        zip_file.write(file_path, arcname=f"uploads/{file_path.relative_to(UPLOAD_DIR).as_posix()}")
     finally:
         snapshot_path.unlink(missing_ok=True)
 
     prune_old_backups()
     copy_backup_to_extra_dir(backup_path)
     return backup_name
+
+
+class RestoreError(Exception):
+    pass
+
+
+def _open_backup_zip(path: Path, password: str):
+    if pyzipper:
+        zf = pyzipper.AESZipFile(path)
+    else:
+        zf = zipfile.ZipFile(path)
+    if password:
+        zf.setpassword(password.encode("utf-8"))
+    return zf
+
+
+def restore_backup_archive(path: Path, password: str = "") -> dict[str, int]:
+    """백업 zip으로 DB와 첨부파일을 되돌린다. 실패하면 현재 데이터는 바뀌지 않는다."""
+    try:
+        zf = _open_backup_zip(path, password)
+    except (zipfile.BadZipFile, OSError) as exc:
+        raise RestoreError("백업 파일(zip)을 열 수 없습니다.") from exc
+
+    with zf:
+        names = zf.namelist()
+        if "counsel.db" not in names:
+            raise RestoreError("상담일지 백업 파일이 아닙니다(counsel.db 없음).")
+        uploads = []
+        for name in names:
+            if name == "counsel.db" or name.endswith("/"):
+                continue
+            rel = name[len("uploads/"):] if name.startswith("uploads/") else ""
+            # 경로 조작 방지: uploads/파일이름 형태만 허용
+            if not rel or "/" in rel or "\\" in rel or rel in {".", ".."} or rel.startswith("."):
+                raise RestoreError(f"백업 파일에 허용되지 않는 항목이 있습니다: {name}")
+            uploads.append((name, rel))
+
+        encrypted = any(info.flag_bits & 0x1 for info in zf.infolist())
+        if encrypted and not pyzipper:
+            raise RestoreError("암호화된 백업을 열려면 pyzipper 패키지가 필요합니다. scripts/run.bat을 다시 실행해 설치하세요.")
+        if encrypted and not password:
+            raise RestoreError("암호화된 백업입니다. 백업 비밀번호를 입력해 주세요.")
+
+        tmp_db = BACKUP_DIR / f".restore_{uuid.uuid4().hex}.db"
+        tmp_dir = BACKUP_DIR / f".restore_{uuid.uuid4().hex}"
+        try:
+            try:
+                tmp_db.write_bytes(zf.read("counsel.db"))
+                tmp_dir.mkdir()
+                for name, rel in uploads:
+                    (tmp_dir / rel).write_bytes(zf.read(name))
+            except RuntimeError as exc:  # 잘못된 비밀번호
+                raise RestoreError("백업 비밀번호가 맞지 않습니다.") from exc
+            except (zipfile.BadZipFile, OSError) as exc:
+                raise RestoreError(f"백업 파일이 손상되었습니다: {exc}") from exc
+
+            try:
+                check = sqlite3.connect(tmp_db)
+                ok = check.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+                has_students = check.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='students'"
+                ).fetchone() is not None
+                check.close()
+            except sqlite3.DatabaseError as exc:
+                raise RestoreError("백업 안의 데이터베이스가 손상되었습니다.") from exc
+            if not ok or not has_students:
+                raise RestoreError("백업 안의 데이터베이스가 손상되었거나 상담일지 DB가 아닙니다.")
+
+            # 여기부터 실제 교체. 직전 상태를 먼저 백업해 둔다.
+            create_backup_archive(trigger="before_restore")
+            src = sqlite3.connect(tmp_db)
+            dst = sqlite3.connect(DB_PATH)
+            with dst:
+                src.backup(dst)
+            src.close()
+            dst.close()
+
+            UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+            for old in UPLOAD_DIR.iterdir():
+                if old.is_file():
+                    old.unlink()
+            for f in tmp_dir.iterdir():
+                shutil.move(str(f), UPLOAD_DIR / f.name)
+        finally:
+            tmp_db.unlink(missing_ok=True)
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    init_db()  # 예전 버전 백업이면 새 컬럼 추가
+    _last_backup_check.clear()
+    return {"files": len(uploads)}
 
 
 def copy_backup_to_extra_dir(backup_path: Path) -> None:

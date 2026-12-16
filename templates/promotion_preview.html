@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% block title %}진급 미리보기 - 상담일지{% endblock %}
+{% block content %}
+<section class="card">
+  <div class="card-head">
+    <h2>{{ new_year }}학년도 진급 미리보기</h2>
+    <a class="small" href="{{ url_for('students') }}#promotion">← 취소하고 돌아가기</a>
+  </div>
+  <p class="muted small">아직 아무것도 바뀌지 않았습니다. 내용을 확인하고 아래 <b>적용</b>을 누르세요. 적용 직전에 자동 백업합니다.</p>
+
+  {% if plan.already_in_year %}
+  <p class="draft-banner">이미 {{ new_year }}학년도로 등록된 학생이 {{ plan.already_in_year }}명 있습니다. 학기 중에 학생을 추가하는 거라면 진급 대신 <a href="{{ url_for('students') }}#import">명렬표 가져오기</a>를 쓰세요.</p>
+  {% endif %}
+  {% if parsed.bad_sheets %}
+  <p class="draft-banner">학년-반을 읽지 못해 건너뛴 시트: {{ parsed.bad_sheets | join(', ') }}</p>
+  {% endif %}
+
+  <div class="promo-summary">
+    <div><span class="muted small">진급·유지</span><strong>{{ plan.matches | length }}</strong></div>
+    <div><span class="muted small">새로 등록(신입·전입)</span><strong>{{ plan.new | length }}</strong></div>
+    <div><span class="muted small">졸업 처리</span><strong>{{ plan.graduating | length }}</strong></div>
+    <div><span class="muted small">동명이인 · 직접 확인</span><strong>{{ plan.ambiguous | length }}</strong></div>
+    <div><span class="muted small">명렬표에 없음 · 그대로 둠</span><strong>{{ plan.missing | length }}</strong></div>
+  </div>
+
+  <form method="post" action="{{ url_for('promotion_apply') }}" class="button-row" id="apply-form" data-confirm="{{ new_year }}학년도 진급을 적용할까요?">
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="new_year" value="{{ new_year }}">
+    <button class="btn btn-primary" type="submit">적용</button>
+    <a class="btn btn-ghost" href="{{ url_for('students') }}">취소</a>
+  </form>
+</section>
+
+{% if plan.ambiguous %}
+<section class="card attention">
+  <h2>동명이인: 누가 누구인지 골라 주세요</h2>
+  <p class="muted small">이름이 같은 기존 학생이 여럿입니다. 각 줄에서 맞는 학생을 고른 뒤 위의 <b>적용</b>을 누르세요. 고르지 않으면 이 줄은 건너뜁니다(나중에 학생 페이지에서 직접 수정).</p>
+  <table class="compact">
+    <thead><tr><th>새 명렬표</th><th>기존 학생 중 누구?</th></tr></thead>
+    <tbody>
+      {% for a in plan.ambiguous %}
+      <tr><td>{{ a.row.grade }}-{{ a.row.class_no }} {{ a.row.no }}번 {{ a.row.name }}</td>
+        <td>
+          <select name="assign_{{ a.row.idx }}" form="apply-form" class="assign-select">
+            <option value="">고르지 않음(건너뛰기)</option>
+            {% for c in a.candidates %}<option value="{{ c.id }}">지금 {{ c.grade }}-{{ c.class_no }} {{ c.name }} ({{ c.student_no }})</option>{% endfor %}
+            <option value="new">새 학생으로 등록</option>
+          </select>
+          {% for c in a.candidates %}<a class="small" href="{{ url_for('student_detail', student_id=c.id) }}" target="_blank">{{ c.student_no }} 기록 보기</a> {% endfor %}
+        </td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <script>
+    // 같은 학생을 두 줄에서 고르지 않도록
+    document.querySelectorAll('.assign-select').forEach((sel) => sel.addEventListener('change', () => {
+      const chosen = [...document.querySelectorAll('.assign-select')].map((s) => s.value).filter((v) => v && v !== 'new');
+      document.querySelectorAll('.assign-select').forEach((s) => [...s.options].forEach((o) => {
+        o.disabled = o.value && o.value !== 'new' && o.value !== s.value && chosen.includes(o.value);
+      }));
+    }));
+  </script>
+</section>
+{% endif %}
+
+<details class="card fold-card" open>
+  <summary><h2>진급·유지 {{ plan.matches | length }}명</h2></summary>
+  <div class="promo-list">
+    <table class="compact">
+      <thead><tr><th>이름</th><th>지금</th><th></th><th>새 학년도</th></tr></thead>
+      <tbody>
+        {% for m in plan.matches %}
+        <tr><td>{{ m.student.name }}</td><td>{{ m.student.grade }}-{{ m.student.class_no }} ({{ m.student.student_no }})</td><td>→</td>
+          <td>{{ m.row.grade }}-{{ m.row.class_no }} ({{ m.row.student_no }}){% if m.kind == '유지' %} <span class="badge">같은 학년</span>{% endif %}</td></tr>
+        {% else %}
+        <tr><td colspan="4" class="empty">없음</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</details>
+
+<details class="card fold-card">
+  <summary><h2>새로 등록 {{ plan.new | length }}명</h2> <span class="muted small">신입생, 전입생, 또는 이름이 바뀐 학생</span></summary>
+  <div class="promo-list">
+    <table class="compact"><tbody>
+      {% for r in plan.new %}<tr><td>{{ r.grade }}-{{ r.class_no }}</td><td>{{ r.no }}번</td><td>{{ r.name }}</td><td class="muted">{{ r.student_no }}</td></tr>{% endfor %}
+    </tbody></table>
+  </div>
+</details>
+
+<details class="card fold-card">
+  <summary><h2>졸업 처리 {{ plan.graduating | length }}명</h2> <span class="muted small">명렬표에 없는 3학년 · 기록은 그대로 보관</span></summary>
+  <div class="promo-list">
+    <table class="compact"><tbody>
+      {% for st in plan.graduating %}<tr><td>{{ st.grade }}-{{ st.class_no }}</td><td>{{ st.name }}</td><td class="muted">{{ st.student_no }}</td></tr>{% endfor %}
+    </tbody></table>
+  </div>
+</details>
+
+{% if plan.missing %}
+<details class="card fold-card">
+  <summary><h2>명렬표에 없음 {{ plan.missing | length }}명</h2> <span class="muted small">전학·유예 등 · 바꾸지 않고 '지난 학년도'로 표시</span></summary>
+  <div class="promo-list">
+    <table class="compact"><tbody>
+      {% for st in plan.missing %}<tr><td>{{ st.grade }}-{{ st.class_no }}</td><td><a href="{{ url_for('student_detail', student_id=st.id) }}" target="_blank">{{ st.name }}</a></td><td class="muted">{{ st.student_no }}</td></tr>{% endfor %}
+    </tbody></table>
+  </div>
+</details>
+{% endif %}
+{% endblock %}

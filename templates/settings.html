@@ -26,7 +26,7 @@
 
   <section class="card" id="backup">
     <h2>💾 백업</h2>
-    <p class="muted small">프로그램을 쓰는 날 하루 한 번 자동으로 백업합니다(최근 {{ 20 }}개 보관). 컴퓨터 고장에 대비해 <b>USB나 클라우드 동기화 폴더</b>에도 복사해 두세요.</p>
+    <p class="muted small">프로그램을 쓰는 날 하루 한 번 자동으로 백업합니다(최근 20개 보관). 컴퓨터 고장에 대비해 <b>USB나 클라우드 동기화 폴더</b>에도 복사해 두세요.</p>
     <form method="post" class="stack">
       <input type="hidden" name="action" value="backup_dir">
       <label class="field">백업 복사 폴더 <small class="muted">(예: D:\상담백업, OneDrive 폴더)</small>
@@ -34,20 +34,70 @@
       </label>
       <button class="btn btn-sm btn-secondary" type="submit">폴더 저장</button>
     </form>
+
+    <h3 style="margin-top:1.1rem">🔐 백업 암호화</h3>
+    {% if not encryption_available %}
+      <p class="error-text small">암호화 모듈(pyzipper)이 설치되지 않았습니다. 인터넷이 되는 상태에서 프로그램을 다시 실행하면 설치됩니다.{% if backup_password_set %} 지금은 <b>암호 없이</b> 백업되고 있습니다.{% endif %}</p>
+    {% elif backup_password_set %}
+      <p class="small"><span class="badge badge-done">켜짐</span> 백업 파일이 AES-256으로 암호화됩니다. 반디집·7-Zip·알집에서 백업 비밀번호로 열 수 있습니다.</p>
+    {% else %}
+      <p class="muted small">USB나 클라우드로 복사되는 백업 파일에 비밀번호를 걸어 둡니다. <b>잊으면 복구할 수 없으니</b> 따로 적어 두세요.</p>
+    {% endif %}
+    <form method="post" class="stack">
+      <div class="form-row">
+        <label class="field">{% if backup_password_set %}새 {% endif %}백업 비밀번호 <input type="password" name="backup_password" minlength="6" autocomplete="new-password"></label>
+        <label class="field">확인 <input type="password" name="backup_password_confirm" minlength="6" autocomplete="new-password"></label>
+      </div>
+      <div class="button-row">
+        <button class="btn btn-sm" type="submit" name="action" value="set_backup_password" {% if not encryption_available %}disabled{% endif %}>{% if backup_password_set %}비밀번호 변경{% else %}암호화 켜기{% endif %}</button>
+        {% if backup_password_set %}<button class="btn btn-sm btn-ghost" type="submit" name="action" value="clear_backup_password" formnovalidate>암호화 끄기</button>{% endif %}
+      </div>
+      <p class="muted small">비밀번호를 바꿔도 예전 백업은 예전 비밀번호로 열립니다. 비밀번호는 이 PC의 data 폴더에 저장되어 자동 백업에 쓰입니다.</p>
+    </form>
+
     <form method="post" action="{{ url_for('create_backup') }}" style="margin-top:.8rem;">
+      <input type="hidden" name="next" value="{{ url_for('settings') }}#backup">
       <button class="btn btn-sm" type="submit">지금 백업</button>
     </form>
+  </section>
+
+  <section class="card" id="restore">
+    <h2>♻️ 백업에서 복원</h2>
+    <p class="muted small">고른 백업 시점으로 <b>모든 학생·상담기록·첨부파일</b>을 되돌립니다. 복원 직전 상태는 자동으로 백업되니, 잘못 골라도 다시 되돌릴 수 있습니다.</p>
     <table class="compact">
-      <thead><tr><th>백업 파일</th><th></th></tr></thead>
+      <thead><tr><th>백업 시점</th><th></th></tr></thead>
       <tbody>
-        {% for backup in backup_files[:8] %}
-        <tr><td>{{ backup.name }}</td><td><a href="{{ url_for('download_backup', filename=backup.name) }}">다운로드</a></td></tr>
+        {% for backup in backup_files[:10] %}
+        {% set n = backup.name %}
+        <tr>
+          <td>
+            {{ n[15:19] }}-{{ n[19:21] }}-{{ n[21:23] }} {{ n[24:26] }}:{{ n[26:28] }}
+            <small class="muted">{{ {'auto': '자동', 'manual': '수동', 'before': '변경 전', 'before_delete': '학생 삭제 전', 'before_promotion': '진급 전', 'before_restore': '복원 전'}.get(n[31:-4].replace('_enc', ''), n[31:-4].replace('_enc', '')) }}</small>
+            {% if '_enc' in n %}🔒{% endif %}
+            <a class="small" href="{{ url_for('download_backup', filename=n) }}">다운로드</a>
+          </td>
+          <td>
+            <form method="post" action="{{ url_for('restore_backup') }}" class="button-row" data-confirm="{{ n[15:19] }}-{{ n[19:21] }}-{{ n[21:23] }} {{ n[24:26] }}:{{ n[26:28] }} 시점으로 되돌릴까요?">
+              <input type="hidden" name="filename" value="{{ n }}">
+              {% if '_enc' in n %}<input type="password" name="password" placeholder="백업 비밀번호" required size="12">{% endif %}
+              <button class="btn btn-sm btn-ghost" type="submit">복원</button>
+            </form>
+          </td>
+        </tr>
         {% else %}
         <tr><td colspan="2" class="empty">아직 백업이 없습니다.</td></tr>
         {% endfor %}
       </tbody>
     </table>
-    <p class="muted small">데이터 위치: <code>{{ data_dir }}</code><br>복원: 프로그램을 끄고 백업 zip 안의 <code>counsel.db</code>와 <code>uploads</code> 폴더를 위 위치에 덮어쓰면 됩니다.</p>
+    <form method="post" action="{{ url_for('restore_backup') }}" enctype="multipart/form-data" class="stack" style="margin-top:.8rem" data-confirm="이 파일로 모든 데이터를 되돌릴까요?">
+      <span class="small"><b>다른 PC나 USB의 백업 파일로 복원</b></span>
+      <div class="button-row">
+        <input type="file" name="backup_file" accept=".zip" required>
+        <input type="password" name="password" placeholder="백업 비밀번호(있으면)" size="16">
+        <button class="btn btn-sm btn-ghost" type="submit">복원</button>
+      </div>
+    </form>
+    <p class="muted small">데이터 위치: <code>{{ data_dir }}</code></p>
   </section>
 
   <section class="card">

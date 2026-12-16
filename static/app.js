@@ -479,6 +479,27 @@
     });
   }
 
+  /* ---------- 펼침 상자(달 고르기 등): 바깥 누르면·Esc로 닫기, 학년도 넘기기 ---------- */
+  function initPopovers() {
+    document.querySelectorAll('details[data-popover]').forEach(function (d) {
+      document.addEventListener('click', function (e) { if (d.open && !d.contains(e.target)) d.open = false; });
+      d.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && d.open) { d.open = false; d.querySelector('summary').focus(); }
+      });
+      d.querySelectorAll('[data-mp-go]').forEach(function (a) {
+        a.addEventListener('click', function (e) {
+          var target = d.querySelector('[data-mp-year="' + a.dataset.mpGo + '"]');
+          if (!target) return;
+          e.preventDefault();
+          d.querySelectorAll('[data-mp-year]').forEach(function (y) { y.hidden = y !== target; });
+          var focusNext = target.querySelector('[data-mp-go="' + a.dataset.mpGo + '"]') || target.querySelector('.mp-month');
+          var back = target.querySelector('.mp-arrow[data-mp-go]');
+          (back || focusNext).focus();
+        });
+      });
+    });
+  }
+
   /* ---------- 더보기 메뉴 (위쪽 ⋯ 와 휴대폰 아래 더보기가 같은 메뉴를 연다) ---------- */
   function initMoreMenu() {
     var menu = document.getElementById('more-menu');
@@ -772,6 +793,7 @@
     initComposer();
     initTypeChips();
     initPicks();
+    initPopovers();
     initValidation();
     initFlashes();
     initStudentSearch();

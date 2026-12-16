@@ -123,10 +123,11 @@ def test_new_frame_screens(unlocked, app_module):
 
     # 일정: 주간 교시표에 지난 일정이 '기록 안 됨'으로
     html = unlocked.get("/schedule?date=2026-03-04").get_data(as_text=True)
-    assert "week-grid" in html and "기록 안 됨" in html and "첫 상담" in html
+    assert "day-cards" in html and "기록 전" in html and "첫 상담" in html
     html = unlocked.get("/schedule?date=2026-03-05&slot=2교시").get_data(as_text=True)
     assert 'value="2교시" selected' in html
-    assert "month-grid" in unlocked.get("/schedule?view=month").get_data(as_text=True)
+    month_html = unlocked.get("/schedule?view=month").get_data(as_text=True)
+    assert "mc-grid" in month_html and "학년도" in month_html
 
     # 백업은 설정으로 옮김
     assert "지금 백업 만들기" in unlocked.get("/settings/backup").get_data(as_text=True)
@@ -155,7 +156,7 @@ def test_logs_without_schedule_show_in_schedule(unlocked, app_module):
     assert "복도에서 만난 상담" in week and "예약 상담" in week
     assert "예약대로 만남" not in week  # 일정으로 이미 보이므로 두 번 나오지 않음
     day = unlocked.get("/schedule?date=2026-03-04").get_data(as_text=True)
-    assert "일정 없이 쓴 기록" in day
+    assert "기록함 · 일정 없이" in day
     month = unlocked.get("/schedule?view=month&month=2026-03&date=2026-03-04").get_data(as_text=True)
     assert "홍길동 · 복도에서 만난 상담" in month
     # 같은 학생이 같은 날 일정 기록 뒤에 한 번 더 상담해도 두 번째 기록은 따로 보임

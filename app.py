@@ -2116,11 +2116,85 @@ def create_app() -> Flask:
                 has_other = True
             week_cells.setdefault(key, {}).setdefault(r["schedule_date"], []).append(r)
         week_slots = list(schedule_slots) + ([other_label] if has_other else [])
+        for d in week_days:
+            items = [r for r in week_rows if r["schedule_date"] == d["date"]]
+            items.sort(key=lambda r: (slot_order(r["schedule_time"], schedule_slots), r["schedule_time"] or ""))
+            d["items"] = items
+            d["day"] = int(d["date"][8:])
+            d["weekday"] = d["label"].split(" ")[0]
+        week_missed = sorted(
+            (r for r in week_rows if r["status"] == "planned" and r["schedule_date"] < today_d.isoformat()),
+            key=lambda r: (r["schedule_date"], slot_order(r["schedule_time"], schedule_slots)),
+        )
+        # 몇째 주: 그 주의 목요일이 든 달로 센다
+        thursday = week_start + timedelta(days=3)
+        nth = "첫째 둘째 셋째 넷째 다섯째".split()[min(4, (thursday.day - 1) // 7)]
+        week_heading = f"{thursday.month}월 {nth} 주"
+
+        # 고른 날의 흐름: 교시마다 일정·기록을 놓고, 교시에 없는 시간은 '그 밖'으로
+        day_map: dict[str, list[Any]] = {slot: [] for slot in schedule_slots}
+        day_other: list[Any] = []
+        for r in schedules_for_date:
+            key = (r["schedule_time"] or "").strip()
+            (day_map[key] if key in day_map else day_other).append(r)
+        day_flow = [{"label": slot, "rows": day_map[slot]} for slot in schedule_slots]
+        if day_other:
+            day_flow.append({"label": other_label, "rows": day_other})
+        sel_weekday = "월화수목금토일"[selected_date_obj.weekday()]
+        selected_day_title = f"{selected_date_obj.month}월 {selected_date_obj.day}일 {sel_weekday}요일"
+
+        # 월간: 학년도(3월~이듬해 2월) 달 고르기와 이달 요약
+        school_year = calendar_year if calendar_month >= 3 else calendar_year - 1
+        span_start = date(school_year - 1, 3, 1).isoformat()
+        span_end = date(school_year + 2, 2, monthrange(school_year + 2, 2)[1]).isoformat()
+        month_log_counts = {
+            row["ym"]: row["n"]
+            for row in query_db(
+                "SELECT substr(date, 1, 7) AS ym, COUNT(*) AS n FROM counsel_logs WHERE date BETWEEN ? AND ? GROUP BY ym",
+                (span_start, span_end),
+            )
+        }
+        current_ym = today_d.strftime("%Y-%m")
+        shown_ym = first_day_of_month.strftime("%Y-%m")
+        picker_years = []
+        for sy in (school_year - 1, school_year, school_year + 1):
+            months_list = []
+            for i in range(12):
+                m = (3 + i - 1) % 12 + 1
+                y = sy if m >= 3 else sy + 1
+                ym = f"{y}-{m:02d}"
+                months_list.append({
+                    "ym": ym,
+                    "label": f"{m}월",
+                    "year_note": f"{y}년" if m in (3, 1) else "",
+                    "count": month_log_counts.get(ym, 0),
+                    "is_selected": ym == shown_ym,
+                    "is_current": ym == current_ym,
+                })
+            picker_years.append({"year": sy, "months": months_list, "is_shown": sy == school_year})
+        month_logs_total = query_db(
+            "SELECT COUNT(*) AS n FROM counsel_logs WHERE date BETWEEN ? AND ?",
+            (first_day_of_month.isoformat(), last_day_of_month.isoformat()),
+            one=True,
+        )["n"]
+        month_summary = {
+            "logs": month_logs_total,
+            "missed": sum(1 for r in month_rows if r["status"] == "planned" and r["schedule_date"] < today_d.isoformat()),
+            "planned": sum(1 for r in month_rows if r["status"] == "planned" and r["schedule_date"] >= today_d.isoformat()),
+        }
         week_title = f"{week_start.month}월 {week_start.day}일 – {(week_start + timedelta(days=len(week_days) - 1)).month}월 {(week_start + timedelta(days=len(week_days) - 1)).day}일"
 
         return render_template(
             "schedule.html",
             view="month" if view == "month" else "week",
+            week_heading=week_heading,
+            week_missed=week_missed,
+            day_flow=day_flow,
+            selected_day_title=selected_day_title,
+            picker_years=picker_years,
+            school_year=school_year,
+            month_summary=month_summary,
+            month_label=f"{calendar_year}년 {calendar_month}월",
             week_days=week_days,
             week_slots=week_slots,
             week_cells=week_cells,

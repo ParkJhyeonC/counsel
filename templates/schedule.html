@@ -1,212 +1,226 @@
 {% extends "base.html" %}
+{% from "_ui.html" import avatar %}
+{% macro st(item, day) -%}{{ 'done' if item.status != 'planned' else ('warn' if day < today_iso else 'plan') }}{%- endmacro %}
 {% block content %}
-<div class="sched-head">
-  <h1 class="page-title">일정</h1>
+<header class="sched-head-b">
   {% if view == 'week' %}
-  <div class="sched-nav">
-    <a class="btn btn-secondary icon-btn" href="{{ url_for('schedule', date=prev_week) }}" aria-label="지난주">‹</a>
-    <strong class="num">{{ week_title }}</strong>
-    <a class="btn btn-secondary icon-btn" href="{{ url_for('schedule', date=next_week) }}" aria-label="다음 주">›</a>
+  <div>
+    <p class="hero-date num">{{ week_title }}</p>
+    <h1 class="page-title">{{ week_heading }}</h1>
+  </div>
+  <div class="sched-nav-b">
+    <a class="btn btn-secondary nav-arrow" href="{{ url_for('schedule', date=prev_week) }}" aria-label="지난주">‹</a>
     <a class="btn btn-secondary" href="{{ url_for('schedule', date=this_week) }}">이번 주</a>
+    <a class="btn btn-secondary nav-arrow" href="{{ url_for('schedule', date=next_week) }}" aria-label="다음 주">›</a>
+  </div>
+  {% else %}
+  <div>
+    <p class="hero-date">{{ school_year }}학년도</p>
+    <details class="month-picker" data-popover>
+      <summary class="month-picker-btn"><h1 class="page-title">{{ month_label }}</h1><span class="caret" aria-hidden="true">▾</span><span class="sr-only">다른 달 고르기</span></summary>
+      <div class="month-pop" role="group" aria-label="달 고르기">
+        {% for py in picker_years %}
+        <div class="mp-year" data-mp-year="{{ loop.index0 }}"{% if not py.is_shown %} hidden{% endif %}>
+          <div class="mp-head">
+            {% if not loop.first %}<a class="mp-arrow" href="{{ url_for('schedule', view='month', month=(py.year - 1) ~ '-03', date=(py.year - 1) ~ '-03-01') }}" data-mp-go="{{ loop.index0 - 1 }}" aria-label="{{ py.year - 1 }}학년도">‹</a>{% else %}<span class="mp-arrow" aria-hidden="true"></span>{% endif %}
+            <b>{{ py.year }}학년도</b>
+            {% if not loop.last %}<a class="mp-arrow" href="{{ url_for('schedule', view='month', month=(py.year + 1) ~ '-03', date=(py.year + 1) ~ '-03-01') }}" data-mp-go="{{ loop.index0 + 1 }}" aria-label="{{ py.year + 1 }}학년도">›</a>{% else %}<span class="mp-arrow" aria-hidden="true"></span>{% endif %}
+          </div>
+          <div class="mp-grid">
+            {% for m in py.months %}
+            <a class="mp-month{% if m.is_selected %} is-selected{% endif %}{% if m.is_current %} is-current{% endif %}" href="{{ url_for('schedule', view='month', month=m.ym, date=m.ym ~ '-01') }}"{% if m.is_selected %} aria-current="page"{% endif %}>
+              <b>{{ m.label }}</b><small>{{ m.year_note or ('상담 ' ~ m.count if m.count else '—') }}</small>
+            </a>
+            {% endfor %}
+          </div>
+        </div>
+        {% endfor %}
+        <p class="form-hint mp-note">학년도 순서(3월 → 이듬해 2월)로 놓았어요.</p>
+      </div>
+    </details>
+  </div>
+  <div class="sched-nav-b">
+    <a class="btn btn-secondary nav-arrow" href="{{ url_for('schedule', view='month', month=prev_month, date=prev_month ~ '-01') }}" aria-label="지난달">‹</a>
+    <a class="btn btn-secondary" href="{{ url_for('schedule', view='month', month=today_iso[:7], date=today_iso) }}">이번 달</a>
+    <a class="btn btn-secondary nav-arrow" href="{{ url_for('schedule', view='month', month=next_month, date=next_month ~ '-01') }}" aria-label="다음 달">›</a>
   </div>
   {% endif %}
   <nav class="seg" aria-label="보기">
     <a href="{{ url_for('schedule', date=selected_date) }}"{% if view == 'week' %} aria-current="page"{% endif %}>주간</a>
     <a href="{{ url_for('schedule', view='month', date=selected_date, month=selected_date[:7]) }}"{% if view == 'month' %} aria-current="page"{% endif %}>월간</a>
   </nav>
-</div>
+</header>
 
-{% if view == 'week' %}
-<div class="sched-legend">
-  <span><span class="sw sw-plan" aria-hidden="true"></span>예정</span>
-  <span><span class="sw sw-done" aria-hidden="true"></span>기록함</span>
-  <span><span class="sw sw-miss" aria-hidden="true"></span>지났는데 기록 안 됨</span>
-  <span class="sched-legend-tip">빈 칸을 누르면 그 날짜·교시로 일정을 만듭니다</span>
-</div>
-<div class="table-wrap">
-  <table class="week-grid">
-    <thead>
-      <tr>
-        <th scope="col" style="width: 9%"><span class="sr-only">교시</span></th>
-        {% for d in week_days %}<th scope="col" style="width: {{ (91 / (week_days | length)) | round(1) }}%" class="{% if d.is_today %}is-today{% endif %}">{{ d.label }}{% if d.is_today %} · 오늘{% endif %}{% if d.holiday %}<span class="wg-holiday">{{ d.holiday }}</span>{% endif %}</th>{% endfor %}
-      </tr>
-    </thead>
-    <tbody>
-      {% for slot in week_slots %}
-      <tr>
-        <th scope="row">{{ slot }}</th>
-        {% for d in week_days %}
-        {% set items = (week_cells.get(slot) or {}).get(d.date) or [] %}
-        <td class="{% if d.is_today %}is-today{% endif %}{% if d.holiday %} is-holiday{% endif %}">
-          {% for item in items %}
-            {% set missed = item.status == 'planned' and d.is_past %}
-            <a class="wg-ev {% if item.status != 'planned' %}done{% elif missed %}miss{% endif %}" href="{% if item.status == 'planned' %}{{ url_for('new_log', schedule_id=item.id) }}{% elif item.log_id %}{{ url_for('edit_log', log_id=item.log_id) }}{% else %}{{ url_for('schedule', date=d.date, view='week') }}#day-list{% endif %}">
-              <strong class="pii">{% if item.class_name %}{{ item.class_name }} {% endif %}{{ item.student_name or item.title }}</strong>
-              <span class="pii">{% if item.student_name %}{{ item.title }}{% endif %}{% if slot == other_slot_label and item.schedule_time %} · {{ item.schedule_time }}{% endif %}</span>
-              <span class="wg-state">{% if item.status != 'planned' %}✓ 기록함{% elif missed %}! 기록 안 됨{% else %}기록 쓰기{% endif %}</span>
-            </a>
+<div class="sched-layout">
+  <div class="sched-main">
+    {% if view == 'week' %}
+    <nav class="day-cards" aria-label="요일">
+      {% for d in week_days %}
+      <a class="day-card{% if d.date == selected_date %} is-selected{% endif %}{% if d.is_today %} is-today{% endif %}" href="{{ url_for('schedule', date=d.date) }}"{% if d.date == selected_date %} aria-current="date"{% endif %}>
+        <span class="dc-week">{{ d.weekday }}{% if d.is_today %} · 오늘{% endif %}</span>
+        <b class="dc-day num">{{ d.day }}</b>
+        <span class="dc-count">{% if d.holiday %}<span class="dc-holiday">{{ d.holiday }}</span>{% elif d['items'] %}상담 {{ d['items'] | length }}건{% else %}비어 있음{% endif %}</span>
+        <span class="dc-dots" aria-hidden="true">{% for item in d['items'][:6] %}<i class="dot-{{ st(item, d.date) }}"></i>{% endfor %}</span>
+      </a>
+      {% endfor %}
+    </nav>
+    {% else %}
+    <section class="card month-card" aria-label="{{ month_label }} 달력">
+      <div class="mc-grid">
+        {% for w in ['일','월','화','수','목','금','토'] %}<div class="mc-week{% if loop.first %} sunday{% elif loop.last %} saturday{% endif %}">{{ w }}</div>{% endfor %}
+        {% for week in calendar_weeks %}
+          {% for day in week %}
+          <a class="mc-cell{% if not day.is_current_month %} outside{% endif %}{% if day.is_selected %} is-selected{% endif %}{% if day.is_today %} is-today{% endif %}{% if day.is_sunday or (day.is_holiday and day.holiday_name != '일요일') %} is-holiday{% endif %}{% if day.is_saturday %} saturday{% endif %}" href="{{ url_for('schedule', view='month', month=selected_month, date=day.date) }}#day-flow">
+            <span class="mc-day num">{{ day.day }}</span>
+            {% if day.is_holiday and day.holiday_name != '일요일' %}<span class="mc-holiday">{{ day.holiday_name }}</span>{% endif %}
+            {% for item in day.schedules %}
+            <span class="mc-chip chip-{{ st(item, day.date) }} pii" title="{% if item.student_name %}{{ item.student_name }} · {% endif %}{{ item.title }}">{{ item.student_name or item.title }}</span>
+            {% endfor %}
+            {% if day.extra_count > 0 %}<span class="mc-more">+{{ day.extra_count }}건 더</span>{% endif %}
+          </a>
           {% endfor %}
-          {% if not items and slot != other_slot_label %}
-          <a class="wg-add" href="{{ url_for('schedule', date=d.date, slot=slot) }}#schedule-form" aria-label="{{ d.label }} {{ slot }}에 일정 추가">+ 추가</a>
-          {% endif %}
-        </td>
         {% endfor %}
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</div>
-{% else %}
-<section class="card">
-  <div class="calendar-header">
-    <h2 class="sr-only">월간 달력</h2>
-    <div class="calendar-nav">
-      <a class="btn btn-secondary" href="{{ url_for('schedule', view='month', month=prev_month, date=prev_month ~ '-01') }}">◀ 이전달</a>
-      <strong>{{ month_title }}</strong>
-      <a class="btn btn-secondary" href="{{ url_for('schedule', view='month', month=next_month, date=next_month ~ '-01') }}">다음달 ▶</a>
-    </div>
-  </div>
-
-  <div class="month-grid">
-    <div class="week-label sunday">일</div><div class="week-label">월</div><div class="week-label">화</div>
-    <div class="week-label">수</div><div class="week-label">목</div><div class="week-label">금</div><div class="week-label saturday">토</div>
-
-    {% for week in calendar_weeks %}
-      {% for day in week %}
-      <div class="day-cell {% if not day.is_current_month %}outside{% endif %} {% if day.is_selected %}selected{% endif %} {% if day.is_today %}today{% endif %} {% if day.is_holiday %}holiday{% endif %} {% if day.is_saturday %}saturday{% endif %} {% if day.is_sunday %}sunday{% endif %}">
-        <a class="day-number" href="{{ url_for('schedule', view='month', month=selected_month, date=day.date) }}">{{ day.day }}</a>
-        {% if day.is_holiday %}<div class="holiday-chip">{{ day.holiday_name }}</div>{% endif %}
-        {% for item in day.schedules %}
-          <div class="event-chip {{ item.status }}">
-            {{ item.schedule_time or ('' if item.log_id else '시간미정') }} {% if item.log_id %}{{ item.student_name }} · {% endif %}{{ item.title }}
-          </div>
-        {% endfor %}
-        {% if day.extra_count > 0 %}
-          <div class="more-chip">+{{ day.extra_count }}건 더 있음</div>
-        {% endif %}
       </div>
-      {% endfor %}
-    {% endfor %}
-  </div>
-</section>
-
-{% endif %}
-
-<section class="card" id="schedule-form">
-  <div class="page-intro">
-    <div>
-      <h2>{% if edit_schedule %}상담 일정 수정{% else %}상담 일정 등록{% endif %}</h2>
-      <p class="muted">학년/반 필터로 학생을 빠르게 찾을 수 있습니다.</p>
-      {% if prefill_request %}<p class="muted">상담신청 도착 알림에서 불러온 데이터가 자동 입력되었습니다.</p>{% endif %}
-    </div>
-    <a class="btn btn-secondary" href="{{ url_for('new_log') }}">상담일지 작성</a>
-  </div>
-  <form method="post" class="grid-form">
-    <input type="hidden" name="request_id" value="{{ prefill_request.id if prefill_request else "" }}">
-    <input type="hidden" name="edit_id" value="{{ edit_schedule.id if edit_schedule else '' }}">
-    <label>학년
-      <select id="schedule-grade-filter">
-        <option value="">전체</option>
-        {% for grade in grades %}
-        <option value="{{ grade }}">{{ grade }}학년</option>
-        {% endfor %}
-      </select>
-    </label>
-    <label>반
-      <select id="schedule-class-filter">
-        <option value="">전체</option>
-      </select>
-    </label>
-    <p class="form-hint full" id="schedule-student-filter-hint"></p>
-    <label class="full">학생
-      <select name="student_id" id="schedule-student-select">
-        <option value="">미지정</option>
-        {% for s in students %}
-        <option value="{{ s.id }}" data-grade="{{ s.grade or '' }}" data-class="{{ s.class_no or '' }}" {% if (edit_schedule and edit_schedule.student_id == s.id) or (not edit_schedule and prefill_student_id and prefill_student_id == (s.id|string)) %}selected{% endif %}>{{ s.grade or '-' }}학년 {{ s.class_no or s.class_name or '-' }}반 {{ s.name }} ({{ s.student_no }})</option>
-        {% endfor %}
-      </select>
-    </label>
-    <label>상담일 <input type="date" name="schedule_date" value="{{ edit_schedule.schedule_date if edit_schedule else prefill_date }}" required></label>
-    <label>시간/교시
-      {% set selected_slot = edit_schedule.schedule_time if edit_schedule else prefill_slot %}
-      <select name="schedule_slot">
-        <option value="" {% if selected_slot == '' %}selected{% endif %}>미정</option>
-        {% for slot in schedule_slots %}
-        <option value="{{ slot }}" {% if selected_slot == slot %}selected{% endif %}>{{ slot }}</option>
-        {% endfor %}
-        <option value="직접입력" {% if selected_slot and selected_slot not in schedule_slots %}selected{% endif %}>직접입력</option>
-      </select>
-    </label>
-    <label>직접입력 시간/교시 <input name="custom_slot" value="{% if edit_schedule and edit_schedule.schedule_time and edit_schedule.schedule_time not in schedule_slots %}{{ edit_schedule.schedule_time }}{% elif (not edit_schedule) and prefill_custom_slot %}{{ prefill_custom_slot }}{% endif %}" placeholder="예: 점심시간, 방과후"></label>
-    <label class="full">일정 제목 <input name="title" value="{{ edit_schedule.title if edit_schedule else prefill_title }}" required placeholder="예: 진로상담 2차"></label>
-    <label class="full">메모 <textarea name="note" rows="3" placeholder="상담 준비사항">{{ edit_schedule.note if edit_schedule else prefill_note }}</textarea></label>
-    <button class="btn" type="submit">{% if edit_schedule %}일정 수정 저장{% else %}일정 등록{% endif %}</button>
-    {% if edit_schedule %}
-    <a class="btn btn-secondary" href="{{ url_for('schedule', date=selected_date, month=selected_month) }}">수정 취소</a>
+      <p class="mc-legend"><span><i class="dot-done"></i>기록함</span><span><i class="dot-warn"></i>지났는데 기록 전</span><span><i class="dot-plan"></i>예정</span></p>
+    </section>
     {% endif %}
-  </form>
-</section>
 
-<section class="card" id="day-list">
-  <h2>{{ selected_date }} 상담 일정</h2>
-  <table>
-    <thead><tr><th>시간</th><th>학생</th><th>제목</th><th>상태</th><th>처리</th></tr></thead>
-    <tbody>
-      {% for row in schedules_for_date %}
-      <tr>
-        <td>{{ row.schedule_time or '-' }}</td>
-        <td>
-          {% if row.student_id %}
-            <a href="{{ url_for('student_detail', student_id=row.student_id) }}">{{ row.student_name }}</a>
-          {% else %}
-            미지정
-          {% endif %}
-        </td>
-        <td>{{ row.title }}</td>
-        <td>{% if row.status == 'planned' %}예정{% elif row.log_id %}기록함 <span class="badge">일정 없이 쓴 기록</span>{% else %}기록함{% endif %}</td>
-        <td>
-          {% if row.status == 'planned' %}
-            <a class="btn" href="{{ url_for('new_log', schedule_id=row.id) }}">상담일지 등록</a>
-            <a class="btn" href="{{ url_for('schedule', date=selected_date, month=selected_month, edit_id=row.id) }}">일정 수정</a>
-            <form method="post" action="{{ url_for('schedule', date=selected_date, month=selected_month) }}" style="display:inline;">
-              <input type="hidden" name="action" value="delete_schedule">
-              <input type="hidden" name="schedule_id" value="{{ row.id }}">
-              <input type="hidden" name="selected_date" value="{{ selected_date }}">
-              <input type="hidden" name="selected_month" value="{{ selected_month }}">
-              <button class="btn btn-secondary" type="submit" onclick="return confirm('해당 상담 일정을 삭제할까요?');">일정 삭제</button>
-            </form>
-          {% elif row.log_id %}
-            <a href="{{ url_for('edit_log', log_id=row.log_id) }}">기록 보기</a>
-          {% else %}
-            완료
-          {% endif %}
-        </td>
-      </tr>
-      {% else %}
-      <tr><td colspan="5" class="empty-state">이 날짜에는 일정이 없습니다. 위 양식으로 바로 추가할 수 있습니다.</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</section>
+    <section class="card flow-card" id="day-flow" aria-labelledby="day-flow-title">
+      <div class="card-head">
+        <h2 id="day-flow-title">{{ selected_day_title }}</h2>
+        <a href="{{ url_for('new_log') }}">일정 없이 기록 쓰기 →</a>
+      </div>
+      <ol class="flow">
+        {% for slot in day_flow %}
+        {% set planned = slot.rows | selectattr('status', 'equalto', 'planned') | list %}
+        {% set state = 'empty' if not slot.rows else (('warn' if selected_date < today_iso else 'plan') if planned else 'done') %}
+        <li class="flow-row is-{{ state }}">
+          <span class="flow-label">{{ slot.label }}</span>
+          <span class="flow-dot" aria-hidden="true"></span>
+          <div class="flow-items">
+            {% for row in slot.rows %}
+            {% set s_ = st(row, selected_date) %}
+            <div class="flow-item is-{{ s_ }}">
+              {{ avatar(row.student_name or '?', row.student_id or 0, 'sm') }}
+              <div class="fi-text">
+                <b class="pii">{% if row.student_id %}<a href="{{ url_for('student_detail', student_id=row.student_id) }}">{{ row.student_name }}</a>{% else %}학생 미지정{% endif %}{% if row.class_name %} <small>{{ row.class_name }}</small>{% endif %}</b>
+                <span class="pii">{{ row.title }}{% if slot.label == '그 밖' and row.schedule_time %} · {{ row.schedule_time }}{% endif %}</span>
+              </div>
+              {% if row.status == 'planned' %}
+              <span class="tag tag-{{ s_ }}">{{ '기록 전' if s_ == 'warn' else '예정' }}</span>
+              <a class="btn btn-sm{% if s_ != 'warn' %} btn-secondary{% endif %}" href="{{ url_for('new_log', schedule_id=row.id) }}">{{ '지금 기록' if s_ == 'warn' else '기록 쓰기' }}</a>
+              <a class="fi-link" href="{{ url_for('schedule', date=selected_date, month=selected_month, edit_id=row.id, view=view) }}#schedule-form">수정</a>
+              <form method="post" action="{{ url_for('schedule', date=selected_date, month=selected_month) }}" class="inline-form">
+                <input type="hidden" name="action" value="delete_schedule">
+                <input type="hidden" name="schedule_id" value="{{ row.id }}">
+                <input type="hidden" name="selected_date" value="{{ selected_date }}">
+                <input type="hidden" name="selected_month" value="{{ selected_month }}">
+                <button class="link-btn fi-link fi-del" type="submit" onclick="return confirm('이 상담 일정을 지울까요?');">삭제</button>
+              </form>
+              {% else %}
+              <span class="tag tag-done">{{ '기록함 · 일정 없이' if row.log_id and not row.id else '기록함' }}</span>
+              {% if row.log_id %}<a class="fi-link" href="{{ url_for('edit_log', log_id=row.log_id) }}">열기</a>{% endif %}
+              {% endif %}
+            </div>
+            {% else %}
+            <a class="flow-add" href="{{ url_for('schedule', date=selected_date, slot=slot.label, view=view, month=selected_month) }}#schedule-form">+ 이 시간에 상담 잡기</a>
+            {% endfor %}
+          </div>
+        </li>
+        {% endfor %}
+      </ol>
+    </section>
+  </div>
 
-<section class="card">
-  <h2>예정된 상담 일정(전체)</h2>
-  <table>
-    <thead><tr><th>날짜</th><th>시간</th><th>학생</th><th>제목</th></tr></thead>
-    <tbody>
-      {% for row in upcoming_schedules %}
-      <tr>
-        <td>{{ row.schedule_date }}</td>
-        <td>{{ row.schedule_time or '-' }}</td>
-        <td>{{ row.student_name or '미지정' }}</td>
-        <td>{{ row.title }}</td>
-      </tr>
+  <aside class="sched-side">
+    <section class="card" id="schedule-form" aria-labelledby="sf-title">
+      <h2 id="sf-title">{% if edit_schedule %}상담 일정 고치기{% else %}새 상담 일정{% endif %}</h2>
+      {% if prefill_request %}<p class="step-note">상담 신청에서 불러온 내용을 채워 두었어요.</p>{% endif %}
+      <form method="post" class="side-form">
+        <input type="hidden" name="request_id" value="{{ prefill_request.id if prefill_request else "" }}">
+        <input type="hidden" name="edit_id" value="{{ edit_schedule.id if edit_schedule else '' }}">
+        <label for="schedule-student-select" class="field-label">학생</label>
+        <select name="student_id" id="schedule-student-select" data-student-search>
+          <option value="">미지정</option>
+          {% for s in students %}
+          <option value="{{ s.id }}" data-grade="{{ s.grade or '' }}" data-class="{{ s.class_no or '' }}" {% if (edit_schedule and edit_schedule.student_id == s.id) or (not edit_schedule and prefill_student_id and prefill_student_id == (s.id|string)) %}selected{% endif %}>{{ s.class_name or ((s.grade or '-') ~ '-' ~ (s.class_no or '-')) }} {{ s.name }} ({{ s.student_no }})</option>
+          {% endfor %}
+        </select>
+        <div class="field-row">
+          <label>학년<select id="schedule-grade-filter"><option value="">전체</option>{% for grade in grades %}<option value="{{ grade }}">{{ grade }}학년</option>{% endfor %}</select></label>
+          <label>반<select id="schedule-class-filter"><option value="">전체</option></select></label>
+        </div>
+        <p class="form-hint" id="schedule-student-filter-hint"></p>
+        <label for="sf-date" class="field-label">날짜</label>
+        <input id="sf-date" type="date" name="schedule_date" value="{{ edit_schedule.schedule_date if edit_schedule else prefill_date }}" required>
+        {% set selected_slot = edit_schedule.schedule_time if edit_schedule else prefill_slot %}
+        <label for="sf-slot" class="field-label">교시</label>
+        <select name="schedule_slot" id="sf-slot">
+          <option value="" {% if selected_slot == '' %}selected{% endif %}>미정</option>
+          {% for slot in schedule_slots %}<option value="{{ slot }}" {% if selected_slot == slot %}selected{% endif %}>{{ slot }}</option>{% endfor %}
+          <option value="직접입력" {% if selected_slot and selected_slot not in schedule_slots %}selected{% endif %}>직접 쓰기</option>
+        </select>
+        <div class="pick-row" role="group" aria-label="교시 빠르게 고르기">
+          {% for slot in schedule_slots %}<button type="button" class="pick" data-fill="#sf-slot" data-value="{{ slot }}">{{ slot | replace('교시', '') }}</button>{% endfor %}
+        </div>
+        <label for="sf-custom" class="field-label">직접 쓰는 시간 <span class="muted">(교시를 ‘직접 쓰기’로 둘 때)</span></label>
+        <input id="sf-custom" name="custom_slot" value="{% if edit_schedule and edit_schedule.schedule_time and edit_schedule.schedule_time not in schedule_slots %}{{ edit_schedule.schedule_time }}{% elif (not edit_schedule) and prefill_custom_slot %}{{ prefill_custom_slot }}{% endif %}" placeholder="예: 점심시간, 방과후">
+        <label for="sf-title-input" class="field-label">일정 제목</label>
+        <input id="sf-title-input" name="title" value="{{ edit_schedule.title if edit_schedule else prefill_title }}" required placeholder="예: 진로상담 2차">
+        <label for="sf-note" class="field-label">메모</label>
+        <textarea id="sf-note" name="note" rows="3" placeholder="상담 준비할 것">{{ edit_schedule.note if edit_schedule else prefill_note }}</textarea>
+        <div class="button-row mt-2">
+          <button class="btn" type="submit">{% if edit_schedule %}고친 내용 저장{% else %}일정 저장{% endif %}</button>
+          {% if edit_schedule %}<a class="btn btn-secondary" href="{{ url_for('schedule', date=selected_date, month=selected_month, view=view) }}">취소</a>{% endif %}
+        </div>
+      </form>
+    </section>
+
+    {% if view == 'month' %}
+    <section class="card" aria-labelledby="ms-title">
+      <h2 id="ms-title">{{ month_label }} 한눈에</h2>
+      <dl class="month-sum">
+        <div><dt>상담 기록</dt><dd>{{ month_summary.logs }}<small>건</small></dd></div>
+        <div class="is-warn"><dt>기록 전 일정</dt><dd>{{ month_summary.missed }}<small>건</small></dd></div>
+        <div class="is-plan"><dt>남은 예정</dt><dd>{{ month_summary.planned }}<small>건</small></dd></div>
+      </dl>
+    </section>
+    {% else %}
+    <section class="card" aria-labelledby="wm-title">
+      <h2 id="wm-title">이번 주 기록 안 한 일정</h2>
+      {% if week_missed %}
+      <ul class="check-list">
+        {% for r in week_missed %}
+        <li class="check-item">
+          <span class="ci-icon ci-warn" aria-hidden="true">!</span>
+          <div><b class="pii">{% if r.class_name %}{{ r.class_name }} {% endif %}{{ r.student_name or r.title }}</b>
+            <small>{{ r.schedule_date[5:] | replace('-', '/') }} {{ r.schedule_time or '' }}</small>
+            <a href="{{ url_for('new_log', schedule_id=r.id) }}">기록 쓰기 →</a></div>
+        </li>
+        {% endfor %}
+      </ul>
       {% else %}
-      <tr><td colspan="4" class="empty-state">예정된 일정이 없습니다. 달력에서 날짜를 눌러 상담을 잡아 보세요.</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</section>
+      <p class="empty-state">모두 기록했어요.</p>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    <section class="card" aria-labelledby="up-title">
+      <h2 id="up-title">앞으로 잡힌 상담</h2>
+      <ul class="recent-list">
+        {% for row in upcoming_schedules[:8] %}
+        <li><a class="recent-row" href="{{ url_for('schedule', date=row.schedule_date, view=view, month=row.schedule_date[:7]) }}#day-flow">
+          {{ avatar(row.student_name or '?', row.student_id or 0, 'sm') }}
+          <span class="rr-text"><b class="pii">{{ row.student_name or '학생 미지정' }}</b> <small>{{ row.schedule_time or '' }}</small><span class="rr-sum pii">{{ row.title }}</span></span>
+          <span class="rr-date">{{ row.schedule_date[5:] | replace('-', '/') }}</span>
+        </a></li>
+        {% else %}
+        <li class="empty-state">잡힌 상담이 없어요.</li>
+        {% endfor %}
+      </ul>
+    </section>
+  </aside>
+</div>
 
 <script>
   const scheduleGradeClassMap = {{ grade_class_map | tojson }};
@@ -237,11 +251,12 @@
       if (idx === 0) return;
       const matchesGrade = !grade || opt.dataset.grade === grade;
       const matchesClass = !klass || opt.dataset.class === klass;
+      opt.dataset.filteredOut = (matchesGrade && matchesClass) ? '' : '1';
       opt.hidden = !(matchesGrade && matchesClass);
       if (!opt.hidden) visibleCount += 1;
     });
     if (ss.selectedOptions[0]?.hidden) ss.value = '';
-    sh.textContent = `현재 조건에서 선택 가능한 학생: ${visibleCount}명`;
+    sh.textContent = (grade || klass) ? `현재 조건에서 선택 가능한 학생: ${visibleCount}명` : '';
   }
 
   sg.addEventListener('change', () => {

@@ -103,25 +103,44 @@
    * 학생 선택 상자.
    * <div class="student-picker" data-name="student_id" data-value="12" data-required="1" data-mode="select|navigate"></div>
    */
+  let pickerSeq = 0;
   function initPicker(el) {
     const mode = el.dataset.mode || 'select';
-    const placeholder = el.dataset.placeholder || '이름, 초성(ㄱㅁㅅ), 학번, 1-3 으로 검색';
+    const placeholder = el.dataset.placeholder || '이름, 초성, 학번, 2-3…';
     el.innerHTML = '';
+    pickerSeq += 1;
+    const listId = `picker-list-${pickerSeq}`;
     const input = document.createElement('input');
     input.type = 'search';
     input.className = 'picker-input';
     input.placeholder = placeholder;
     input.autocomplete = 'off';
-    input.setAttribute('aria-label', '학생 검색');
-    if (el.dataset.inputId) input.id = el.dataset.inputId;
+    input.spellcheck = false;
+    input.setAttribute('role', 'combobox');
+    input.setAttribute('aria-autocomplete', 'list');
+    input.setAttribute('aria-expanded', 'false');
+    input.setAttribute('aria-controls', listId);
+    // <label>로 감싸지 않은 곳(머리글 검색 등)에서만 이름을 따로 붙인다
+    if (!el.closest('label')) input.setAttribute('aria-label', el.dataset.label || '학생 검색');
+    input.id = el.dataset.inputId || `picker-input-${pickerSeq}`;
+    if (el.dataset.invalid) {
+      input.setAttribute('aria-invalid', 'true');
+      if (el.dataset.describedby) input.setAttribute('aria-describedby', el.dataset.describedby);
+    }
     const hidden = document.createElement('input');
     hidden.type = 'hidden';
     if (el.dataset.name) hidden.name = el.dataset.name;
     hidden.value = el.dataset.value || '';
     const list = document.createElement('ul');
     list.className = 'picker-list';
+    list.id = listId;
+    list.setAttribute('role', 'listbox');
+    list.setAttribute('aria-label', '학생 검색 결과');
     list.hidden = true;
-    el.append(input, hidden, list);
+    const live = document.createElement('span');
+    live.className = 'sr-only';
+    live.setAttribute('role', 'status');
+    el.append(input, hidden, list, live);
 
     let results = [];
     let active = -1;
@@ -132,8 +151,14 @@
       el.classList.toggle('has-value', !!s);
     }
 
+    function setOpen(open) {
+      list.hidden = !open;
+      input.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (!open) input.removeAttribute('aria-activedescendant');
+    }
+
     function choose(s) {
-      list.hidden = true;
+      setOpen(false);
       if (mode === 'navigate') {
         window.location.href = `/students/${s.id}`;
         return;
@@ -150,6 +175,7 @@
       if (!results.length) {
         const li = document.createElement('li');
         li.className = 'picker-empty';
+        li.setAttribute('role', 'presentation');
         li.innerHTML = input.value.trim()
           ? `검색 결과가 없습니다. <a href="/students?q=${encodeURIComponent(input.value.trim())}#add-student">학생 추가하기</a>`
           : '이름이나 초성을 입력하세요';
@@ -158,17 +184,26 @@
       results.forEach((s, i) => {
         const li = document.createElement('li');
         li.className = 'picker-item' + (i === active ? ' active' : '');
-        li.innerHTML = `<strong>${escapeHtml(s.label)}</strong><span>${escapeHtml(describe(s))}</span>`;
+        li.id = `${listId}-opt-${i}`;
+        li.setAttribute('role', 'option');
+        li.setAttribute('aria-selected', i === active ? 'true' : 'false');
+        li.innerHTML = `<strong>${escapeHtml(s.label)}</strong><span class="picker-sub">${escapeHtml(describe(s))}</span>`;
         li.addEventListener('mousedown', (e) => { e.preventDefault(); choose(s); });
         list.appendChild(li);
+        if (i === active) {
+          input.setAttribute('aria-activedescendant', li.id);
+          requestAnimationFrame(() => li.scrollIntoView({ block: 'nearest' }));
+        }
       });
+      if (active < 0) input.removeAttribute('aria-activedescendant');
       if (!input.value.trim() && results.length) {
         const head = document.createElement('li');
         head.className = 'picker-head';
+        head.setAttribute('role', 'presentation');
         head.textContent = '최근 상담한 학생';
         list.prepend(head);
       }
-      list.hidden = false;
+      setOpen(true);
     }
 
     async function update() {
@@ -176,6 +211,7 @@
       results = searchStudents(students, input.value);
       active = results.length ? 0 : -1;
       render();
+      if (input.value.trim()) live.textContent = results.length ? `${results.length}명 찾음. 위아래 화살표로 고르세요.` : '찾는 학생이 없습니다.';
     }
 
     input.addEventListener('focus', () => { if (mode === 'select' && hidden.value) input.select(); update(); });
@@ -184,7 +220,7 @@
       update();
     });
     input.addEventListener('blur', () => {
-      setTimeout(() => { list.hidden = true; }, 120);
+      setTimeout(() => setOpen(false), 120);
       if (mode === 'select' && !hidden.value && input.value.trim() && results.length === 1) choose(results[0]);
     });
     input.addEventListener('keydown', (e) => {
@@ -193,7 +229,7 @@
       else if (e.key === 'Enter') {
         if (!list.hidden && results[active]) { e.preventDefault(); choose(results[active]); }
         else if (mode === 'navigate' && input.value.trim()) { e.preventDefault(); window.location.href = `/students?q=${encodeURIComponent(input.value.trim())}`; }
-      } else if (e.key === 'Escape') { list.hidden = true; input.blur(); }
+      } else if (e.key === 'Escape') { if (!list.hidden) { e.preventDefault(); setOpen(false); } }
     });
 
     // 필수 검증: 학생을 목록에서 고르지 않으면 제출 막기
@@ -272,7 +308,8 @@
     const d = new Date(time);
     const banner = document.createElement('div');
     banner.className = 'draft-banner';
-    banner.innerHTML = `<span>📝 ${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}에 작성하던 내용을 불러왔습니다.</span>`;
+    banner.setAttribute('role', 'status');
+    banner.innerHTML = `<span>${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}에 작성하던 내용을 불러왔습니다.</span>`;
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'btn btn-ghost btn-sm';
@@ -290,7 +327,7 @@
       const { key, draftKey } = JSON.parse(raw);
       // 같은 폼이 다시 나타났다면(입력 오류) 임시저장을 남겨 둔다
       const sameForm = document.querySelector(`form[data-draft-key="${CSS.escape(draftKey)}"]`);
-      const hasError = document.querySelector('.flashes .flash-error');
+      const hasError = document.querySelector('.flashes .flash-error, .error-summary');
       if (!(sameForm && hasError)) localStorage.removeItem(key);
     } catch (e) { /* ignore */ }
   }
@@ -339,11 +376,53 @@
   }
 
   function initFlashes() {
+    // 성공 알림만 잠시 뒤 사라진다. 오류 알림은 직접 닫을 때까지 남는다.
     document.querySelectorAll('.flashes li:not(.flash-error)').forEach((li) => {
-      setTimeout(() => li.classList.add('fade'), 6000);
+      setTimeout(() => { li.classList.add('fade'); setTimeout(() => li.remove(), 450); }, 8000);
     });
-    document.querySelectorAll('.flashes li').forEach((li) => {
-      li.addEventListener('click', () => li.remove());
+    document.querySelectorAll('.flash-close').forEach((btn) => {
+      btn.addEventListener('click', () => btn.closest('li')?.remove());
+    });
+    // 입력 오류 요약이 있으면 그리로 초점을 옮긴다
+    const summary = document.querySelector('.error-summary');
+    if (summary) summary.focus();
+  }
+
+  // 저장 버튼: 누르면 "저장 중…"으로 바꾸고 두 번 눌리지 않게 막는다
+  function initBusySubmit() {
+    document.addEventListener('submit', (e) => {
+      const form = e.target;
+      if (e.defaultPrevented || !form.matches('form[data-busy]')) return;
+      const btn = e.submitter && e.submitter.matches('button') ? e.submitter : form.querySelector('button[type="submit"], button:not([type])');
+      if (!btn) return;
+      if (btn.name) { // 비활성화하면 버튼 값이 빠지므로 숨은 칸으로 옮긴다
+        const keep = document.createElement('input');
+        keep.type = 'hidden'; keep.name = btn.name; keep.value = btn.value;
+        form.appendChild(keep);
+      }
+      btn.dataset.label = btn.textContent;
+      btn.innerHTML = '<span class="spinner" aria-hidden="true"></span>저장 중…';
+      btn.setAttribute('aria-disabled', 'true');
+      setTimeout(() => { btn.disabled = true; }, 0);
+      form.dataset.submitting = '1';
+    });
+    // 뒤로 가기 캐시로 돌아왔을 때 버튼을 되살린다
+    window.addEventListener('pageshow', () => {
+      document.querySelectorAll('form[data-busy] button[aria-disabled="true"]').forEach((btn) => {
+        btn.disabled = false; btn.removeAttribute('aria-disabled');
+        if (btn.dataset.label) btn.textContent = btn.dataset.label;
+      });
+      document.querySelectorAll('form[data-submitting]').forEach((f) => delete f.dataset.submitting);
+    });
+  }
+
+  // 상담 기록을 쓰다가 저장하지 않고 떠나려 하면 확인
+  function initLeaveGuard() {
+    const forms = [...document.querySelectorAll('form[data-guard]')];
+    if (!forms.length) return;
+    forms.forEach((f) => f.addEventListener('input', () => { f.dataset.dirty = '1'; }));
+    window.addEventListener('beforeunload', (e) => {
+      if (forms.some((f) => f.dataset.dirty && !f.dataset.submitting)) { e.preventDefault(); e.returnValue = ''; }
     });
   }
 
@@ -389,6 +468,8 @@
     initDateShortcuts(document);
     initDetailsSummary(document);
     initFlashes();
+    initBusySubmit();
+    initLeaveGuard();
     initShortcuts();
     initConfirm(document);
   });

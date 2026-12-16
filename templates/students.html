@@ -3,7 +3,7 @@
 {% block content %}
 <section class="card">
   <div class="card-head">
-    <h2>학생 <span class="muted small">재학 {{ total_students }}명{% if q or grade_f or class_f or status_f != 'active' %} · 검색 결과 {{ students | length }}명{% endif %}</span></h2>
+    <h1>학생 <span class="muted small">재학 {{ total_students }}명{% if q or grade_f or class_f or status_f != 'active' %} · 검색 결과 {{ students | length }}명{% endif %}</span></h1>
     <div class="button-row">
       <a class="btn btn-sm btn-secondary" href="#add-student" onclick="document.getElementById('add-student').open = true">+ 학생 추가</a>
       <a class="btn btn-sm btn-secondary" href="#import" onclick="document.getElementById('import').open = true">명렬표 가져오기</a>

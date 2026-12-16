@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections import Counter
 import secrets
 import shutil
 import socket
@@ -1202,12 +1203,13 @@ def create_app() -> Flask:
             if request.args.get(key):
                 values[key] = request.args[key]
         is_prefilled = bool(prefill_schedule) or any(request.args.get(k) for k in ("student_id", "summary", "detail"))
+        field_errors: dict[str, str] = {}
 
         if request.method == "POST":
             values.update({k: request.form.get(k, "").strip() for k in values})
             error = validate_log_form(values)
             if error:
-                flash(error, "error")
+                field_errors = {error[0]: error[1]}
                 is_prefilled = True
             else:
                 log_id = execute_db(
@@ -1260,6 +1262,7 @@ def create_app() -> Flask:
         return render_template(
             "new_log.html",
             values=values,
+            field_errors=field_errors,
             prefill_schedule=prefill_schedule,
             is_prefilled=is_prefilled,
             counsel_types=get_counsel_types(),
@@ -1286,12 +1289,13 @@ def create_app() -> Flask:
             return redirect(url_for("students"))
 
         values = {k: ("" if log_row[k] is None else log_row[k]) for k in log_row.keys() if k != "id"}
+        field_errors: dict[str, str] = {}
 
         if request.method == "POST":
             values.update({k: request.form.get(k, "").strip() for k in values})
             error = validate_log_form(values)
             if error:
-                flash(error, "error")
+                field_errors = {error[0]: error[1]}
             else:
                 execute_db(
                     """
@@ -1344,6 +1348,7 @@ def create_app() -> Flask:
             "edit_log.html",
             log=log_row,
             values=values,
+            field_errors=field_errors,
             attachments=attachments,
             counsel_types=get_counsel_types(),
             main_categories=MAIN_CATEGORIES,
@@ -1566,6 +1571,8 @@ def create_app() -> Flask:
             "student_detail.html",
             student=student,
             logs=logs_with_files,
+            type_counts=Counter(row["type"] for row in log_rows).most_common(),
+            total_minutes=sum(row["duration_minutes"] or 0 for row in log_rows),
             case_concept=concept_row,
             next_schedules=next_schedules,
             has_ai_key=bool(get_configured_openai_api_key()),
@@ -1812,25 +1819,26 @@ def set_log_defaults(values: dict[str, Any]) -> None:
     set_setting("log_defaults", json.dumps({k: str(values.get(k) or "") for k in DEFAULT_LOG_DEFAULTS}, ensure_ascii=False))
 
 
-def validate_log_form(values: dict[str, Any]) -> str | None:
+def validate_log_form(values: dict[str, Any]) -> tuple[str, str] | None:
+    """잘못된 칸이 있으면 (칸 이름, 안내 문장)을 돌려준다."""
     if not str(values.get("student_id", "")).isdigit() or get_student(int(values["student_id"])) is None:
-        return "학생을 선택해 주세요."
+        return "student_id", "학생을 골라 주세요. 이름이나 초성으로 찾을 수 있습니다."
     parsed = parse_iso_date(str(values.get("date", "")))
     if not parsed:
-        return "상담일을 확인해 주세요."
+        return "date", "상담일을 날짜 형식으로 골라 주세요."
     values["date"] = parsed
     if not values.get("type"):
-        return "상담유형을 선택해 주세요."
+        return "type", "상담유형을 하나 골라 주세요."
     if not values.get("summary"):
-        return "상담 요약(한 줄)을 입력해 주세요."
+        return "summary", "한 줄 요약을 적어 주세요. 목록과 출력물에 이 문장이 보입니다."
     if values.get("next_date"):
         nd = parse_iso_date(str(values["next_date"]))
         if not nd:
-            return "다음 상담일을 확인해 주세요."
+            return "next_date", "다음 상담일을 날짜 형식으로 골라 주세요."
         values["next_date"] = nd
     duration = str(values.get("duration_minutes") or "").strip()
     if duration and (not duration.isdigit() or int(duration) <= 0):
-        return "소요시간은 1 이상의 숫자(분)로 입력해 주세요."
+        return "duration_minutes", "소요시간은 1 이상의 숫자(분)로 적어 주세요."
     values["duration_minutes"] = duration
     return None
 

@@ -1,12 +1,13 @@
+{% from "_icons.html" import icon %}
 {% macro schedule_item(row, next_url, show_date=False) -%}
 <li class="sched-item status-{{ row.status }}">
   <div class="sched-main">
     <span class="sched-when">
-      {% if show_date %}{{ row.schedule_date | kdate }} <small class="muted">{{ row.schedule_date | relday }}</small>{% endif %}
+      {% if show_date %}{{ row.schedule_date | kdate }} · {{ row.schedule_date | relday }}{% endif %}
       {{ row.schedule_time or ('' if show_date else '시간 미정') }}
     </span>
     <span class="sched-title">
-      {% if row.student_id %}<a href="{{ url_for('student_detail', student_id=row.student_id) }}">{{ row.student_name }}</a>{% if row.grade %} <small class="muted">{{ row.grade }}-{{ row.class_no }}</small>{% endif %} · {% endif %}{{ row.title }}
+      {% if row.student_id %}<a href="{{ url_for('student_detail', student_id=row.student_id) }}">{{ row.student_name }}</a>{% if row.grade %} <span class="muted num">{{ row.grade }}-{{ row.class_no }}</span>{% endif %} {% endif %}{{ row.title }}
     </span>
   </div>
   <div class="sched-actions">
@@ -15,7 +16,7 @@
       <form method="post" action="{{ url_for('schedule_set_status', schedule_id=row.id) }}" class="inline-form">
         <input type="hidden" name="status" value="canceled">
         <input type="hidden" name="next" value="{{ next_url }}">
-        <button class="btn btn-sm btn-ghost" type="submit" title="상담이 이뤄지지 않았을 때">취소</button>
+        <button class="btn btn-sm btn-ghost" type="submit" aria-label="{{ row.student_name or row.title }} {{ row.schedule_date | kdate }} 일정, 상담 안 했음으로 취소">안 했음</button>
       </form>
     {% else %}
       <span class="badge badge-{{ row.status }}">{{ status_labels.get(row.status, row.status) }}</span>
@@ -24,13 +25,36 @@
 </li>
 {%- endmacro %}
 
-{% macro type_chips(counsel_types, selected, name='type', required=True) -%}
-<div class="chip-group" role="radiogroup">
-  {% for ct in counsel_types %}
-  <label class="chip">
-    <input type="radio" name="{{ name }}" value="{{ ct.name }}" {% if selected == ct.name %}checked{% endif %} {% if required %}required{% endif %}>
-    <span>{{ ct.name }}</span>
-  </label>
+{% macro type_chips(counsel_types, selected, name='type', required=True, legend='상담유형', manage_url=None, error=None) -%}
+<fieldset class="field" id="field-{{ name }}">
+  <legend class="field-label">{{ legend }}{% if manage_url %} <a class="small" href="{{ manage_url }}">유형 관리</a>{% endif %}</legend>
+  <div class="chip-group">
+    {% for ct in counsel_types %}
+    <label class="chip">
+      <input type="radio" name="{{ name }}" value="{{ ct.name }}" {% if selected == ct.name %}checked{% endif %} {% if required %}required{% endif %} {% if error %}aria-invalid="true" aria-describedby="err-{{ name }}"{% endif %}>
+      <span>{{ ct.name }}</span>
+    </label>
+    {% endfor %}
+  </div>
+  {% if error %}<p class="field-error" id="err-{{ name }}">{{ icon('alert') }}{{ error }}</p>{% endif %}
+</fieldset>
+{%- endmacro %}
+
+{% macro field_error(errors, name) -%}
+{% if errors and errors.get(name) %}<p class="field-error" id="err-{{ name }}">{{ icon('alert') }}{{ errors[name] }}</p>{% endif %}
+{%- endmacro %}
+
+{% macro invalid(errors, name) -%}
+{% if errors and errors.get(name) %}aria-invalid="true" aria-describedby="err-{{ name }}"{% endif %}
+{%- endmacro %}
+
+{% macro error_summary(errors) -%}
+{% if errors %}
+<div class="error-summary" role="alert" tabindex="-1">
+  <strong>저장하지 못했습니다. {{ errors | length }}개 항목을 확인해 주세요.</strong>
+  {% for name, msg in errors.items() %}
+  <a href="#{{ 'student-input' if name == 'student_id' else ('field-type' if name == 'type' else 'f-' ~ name) }}">{{ msg }}</a>
   {% endfor %}
 </div>
+{% endif %}
 {%- endmacro %}

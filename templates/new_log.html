@@ -1,25 +1,30 @@
 {% extends "base.html" %}
+{% from "_macros.html" import error_summary %}
+{% from "_icons.html" import icon %}
 {% block title %}상담 기록 - 상담일지{% endblock %}
 {% block content %}
-<section class="card form-card">
-  <div class="card-head">
-    <h2>상담 기록</h2>
-    <span class="muted small">학생·유형·한 줄 요약만 쓰면 저장됩니다 · Ctrl+Enter로 저장</span>
+<div class="form-card">
+  <a class="back-link" href="{{ request.referrer if request.referrer and '/logs/new' not in request.referrer else url_for('index') }}">돌아가기</a>
+  <div class="page-head">
+    <h1>상담 기록</h1>
+    <p class="muted small">학생·유형·한 줄 요약만 쓰면 저장됩니다 · <kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>Enter</kbd> 저장</p>
   </div>
   {% if prefill_schedule %}
-  <p class="linked-note">📅 연결된 일정: {{ prefill_schedule.schedule_date | kdate }} {{ prefill_schedule.schedule_time or '' }} — {{ prefill_schedule.title }} <small class="muted">(저장하면 완료 처리)</small></p>
+  <p class="linked-note">{{ prefill_schedule.schedule_date | kdate }} {{ prefill_schedule.schedule_time or '' }} “{{ prefill_schedule.title }}” 일정에서 왔습니다. 저장하면 그 일정이 <strong>완료</strong>로 바뀝니다.</p>
   {% endif %}
-  <form method="post" enctype="multipart/form-data" class="log-form" data-draft-key="log-new" data-draft-restore="{{ '0' if is_prefilled else '1' }}">
+  {{ error_summary(field_errors) }}
+  <form method="post" enctype="multipart/form-data" class="card log-form" novalidate data-busy data-guard data-draft-key="log-new" data-draft-restore="{{ '0' if is_prefilled else '1' }}">
     <input type="hidden" name="schedule_id" value="{{ prefill_schedule.id if prefill_schedule else '' }}">
     {% include "_log_form.html" %}
-    <label class="field">첨부파일 <small class="muted">(hwp, pdf, 이미지 등 · 선택)</small>
-      <input type="file" name="attachments" multiple>
-    </label>
+    <div class="field">
+      <label for="f-attachments">첨부파일 <small class="muted">hwp, pdf, 이미지 등 · 선택</small></label>
+      <input type="file" name="attachments" id="f-attachments" multiple>
+    </div>
     <div class="button-row form-actions">
       <button class="btn btn-primary" type="submit">저장</button>
-      <button class="btn btn-secondary" type="submit" name="after" value="new">저장하고 다음 학생 기록</button>
-      <a class="btn btn-ghost" href="{{ request.referrer if request.referrer and '/logs/new' not in request.referrer else url_for('index') }}">취소</a>
+      <button class="btn btn-ghost" type="submit" name="after" value="new">저장하고 다음 기록</button>
+      <a class="push-right" href="{{ request.referrer if request.referrer and '/logs/new' not in request.referrer else url_for('index') }}">취소</a>
     </div>
   </form>
-</section>
+</div>
 {% endblock %}

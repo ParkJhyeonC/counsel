@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
 <section class="card">
-  <div class="card-head"><h2>AI 설정</h2><a class="small" href="{{ url_for('settings') }}">← 설정</a></div>
+  <div class="card-head"><h1>AI 설정</h1><a class="small" href="{{ url_for('settings') }}">설정으로 돌아가기</a></div>
   <p class="muted">웹앱에 API 키를 저장하면 학생 상세 페이지의 사례개념화 보조 기능에서 사용됩니다.</p>
 
   <table>
@@ -20,7 +20,7 @@
   <h2>OpenAI API 키 등록/수정</h2>
   <form method="post" class="grid-form">
     <label class="full">API 키
-      <input type="password" name="api_key" placeholder="sk-..." autocomplete="off">
+      <input type="password" name="api_key" placeholder="sk-…" autocomplete="off">
     </label>
     <button class="btn" type="submit" name="action" value="save">저장</button>
     <button class="btn btn-ghost" type="submit" name="action" value="clear" formnovalidate>저장 키 삭제</button>
@@ -34,8 +34,8 @@
 
   validateBtn.addEventListener('click', async () => {
     validateBtn.disabled = true;
-    validateBtn.textContent = '확인 중...';
-    statusEl.textContent = '확인 중...';
+    validateBtn.textContent = '확인 중…';
+    statusEl.textContent = '확인 중…';
 
     try {
       const { data } = await window.postJSON('{{ url_for("ai_settings_validate") }}', { check: true });

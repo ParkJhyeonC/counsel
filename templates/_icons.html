@@ -1,0 +1,18 @@
+{# 선 아이콘. 장식용이므로 aria-hidden. 이모지 대신 쓴다. #}
+{% macro icon(name, cls='icon') -%}
+<svg class="{{ cls }}" aria-hidden="true" focusable="false" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+{%- if name == 'lock' -%}<rect x="4" y="9" width="12" height="8" rx="1.5"/><path d="M7 9V6.5a3 3 0 0 1 6 0V9"/>
+{%- elif name == 'plus' -%}<path d="M10 4v12M4 10h12"/>
+{%- elif name == 'today' -%}<rect x="3" y="4" width="14" height="13" rx="2"/><path d="M3 8h14M7 2.5v3M13 2.5v3"/>
+{%- elif name == 'user' -%}<circle cx="10" cy="7" r="3.2"/><path d="M4 17c1-3.2 3.3-4.6 6-4.6s5 1.4 6 4.6"/>
+{%- elif name == 'clock' -%}<circle cx="10" cy="10" r="7"/><path d="M10 6v4l2.5 2"/>
+{%- elif name == 'chart' -%}<path d="M4 16V9M10 16V4M16 16v-5"/>
+{%- elif name == 'settings' -%}<circle cx="10" cy="10" r="2.5"/><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4"/>
+{%- elif name == 'check' -%}<path d="M4.5 10.5l3.5 3.5 7.5-8"/>
+{%- elif name == 'alert' -%}<circle cx="10" cy="10" r="7.2"/><path d="M10 6v4.5M10 13.6v.4"/>
+{%- elif name == 'clip' -%}<path d="M13 5.5l-6.2 6.2a2.2 2.2 0 0 0 3.1 3.1l6.6-6.6a3.7 3.7 0 0 0-5.2-5.2L4.7 9.6"/>
+{%- elif name == 'calendar' -%}<rect x="3" y="4" width="14" height="13" rx="2"/><path d="M3 8h14M7 2.5v3M13 2.5v3"/>
+{%- elif name == 'x' -%}<path d="M5 5l10 10M15 5L5 15"/>
+{%- endif -%}
+</svg>
+{%- endmacro %}

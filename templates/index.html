@@ -1,58 +1,68 @@
 {% extends "base.html" %}
 {% from "_macros.html" import schedule_item, type_chips %}
+{% from "_icons.html" import icon %}
 {% block content %}
+{% set remaining = today_schedules | selectattr('status', 'equalto', 'planned') | list | length %}
 <div class="today-head">
-  <div>
-    <h1>{{ today_label }}</h1>
-    <p class="muted">
-      오늘 일정 <strong>{{ today_schedules | selectattr('status', 'equalto', 'planned') | list | length }}</strong>건 남음 ·
-      이번 주 상담 <strong>{{ week_count }}</strong>건 ·
-      이번 달 <strong>{{ month_count }}</strong>건
-    </p>
-  </div>
+  <h1>{{ today_label }}</h1>
+  <p class="muted">
+    오늘 상담 <strong class="num">{{ remaining }}</strong>건 남음
+    {% if overdue_schedules %}· 정리할 지난 일정 <strong class="num warn-count">{{ overdue_schedules | length }}</strong>건{% endif %}
+    · 이번 주 기록 <strong class="num">{{ week_count }}</strong>건 · 이번 달 <strong class="num">{{ month_count }}</strong>건
+  </p>
 </div>
 
 {% if students_count == 0 %}
-<section class="card onboarding">
-  <h2>처음 오셨네요 👋 두 단계면 시작할 수 있습니다</h2>
+<section class="card onboarding" aria-labelledby="onboard-h">
+  <h2 id="onboard-h">명렬표부터 올려 주세요</h2>
   <ol>
-    <li><a href="{{ url_for('students') }}#import">명렬표 엑셀(.xlsx) 올리기</a> — 반별 시트를 한 번에 읽어 학생을 등록합니다. 한 명씩 <a href="{{ url_for('students') }}#add-student">직접 추가</a>해도 됩니다.</li>
-    <li>아래 <strong>빠른 기록</strong>에 학생 이름을 쓰고 한 줄 요약만 적으면 기록 끝.</li>
+    <li><a href="{{ url_for('students') }}#import">명렬표 엑셀(.xlsx) 올리기</a>: 반별 시트(1-1, 1-2 …)를 한 번에 읽어 학생을 등록합니다. 한 명씩 <a href="{{ url_for('students') }}#add-student">직접 추가</a>해도 됩니다.</li>
+    <li>아래 <strong>빠른 기록</strong>에 학생 이름을 쓰고 한 줄 요약만 적으면 기록이 끝납니다.</li>
   </ol>
 </section>
 {% endif %}
 
 <div class="home-grid">
   <div class="home-main">
-    <section class="card quick-card">
+    <section class="card" aria-labelledby="quick-h">
       <div class="card-head">
-        <h2>빠른 기록</h2>
-        <span class="muted small">오늘 날짜로 저장 · 나머지 항목은 지난번 값 사용</span>
+        <h2 id="quick-h">빠른 기록</h2>
+        <span class="muted small">오늘 날짜로 저장되고, 나머지 항목은 지난번 값을 씁니다</span>
       </div>
-      <form method="post" action="{{ url_for('quick_log') }}" class="quick-form" data-draft-key="quick-log" data-draft-restore="1">
-        <div class="student-picker" data-name="student_id" data-required="1" data-placeholder="학생 이름 또는 초성(ㄱㅁㅅ)"></div>
+      <form method="post" action="{{ url_for('quick_log') }}" class="quick-form" data-busy data-draft-key="quick-log" data-draft-restore="1">
+        <div class="field">
+          <label for="quick-student">학생</label>
+          <div class="student-picker" data-name="student_id" data-input-id="quick-student" data-required="1" data-placeholder="이름, 초성(ㄱㅁㅅ), 학번, 2-3…"></div>
+          <p class="field-hint">↑↓로 고르고 Enter로 선택</p>
+        </div>
         {{ type_chips(counsel_types, counsel_types[0].name if counsel_types else '') }}
-        <input name="summary" required placeholder="한 줄 요약 (예: 진로 고민 - 부모님과 의견 차이)" maxlength="200">
-        <textarea name="detail" class="autogrow" rows="2" placeholder="내용 메모 (선택)"></textarea>
+        <div class="field">
+          <label for="quick-summary">한 줄 요약</label>
+          <input id="quick-summary" name="summary" required maxlength="200" autocomplete="off" placeholder="예: 진로 고민, 부모님과 의견 차이…">
+        </div>
+        <div class="field">
+          <label for="quick-detail">내용 메모 <small class="muted">선택</small></label>
+          <textarea id="quick-detail" name="detail" class="autogrow" rows="2" autocomplete="off"></textarea>
+        </div>
         <div class="button-row">
           <button class="btn btn-primary" type="submit">기록 저장</button>
-          <button class="btn btn-secondary" type="submit" formaction="{{ url_for('new_log') }}" formmethod="get" formnovalidate>자세히 쓰기 →</button>
-          <span class="muted small">Ctrl+Enter로 저장</span>
+          <button class="btn btn-ghost" type="submit" formaction="{{ url_for('new_log') }}" formmethod="get" formnovalidate>자세히 쓰기</button>
+          <span class="muted small"><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>Enter</kbd> 저장</span>
         </div>
       </form>
     </section>
 
-    <section class="card">
-      <div class="card-head">
-        <h2>최근 기록</h2>
-        <a class="small" href="{{ url_for('students', sort='recent') }}">최근 상담 학생 전체 →</a>
+    <section aria-labelledby="recent-h">
+      <div class="section-head">
+        <h2 id="recent-h">최근 기록</h2>
+        <a class="small" href="{{ url_for('students', sort='recent') }}">최근 상담한 학생 전체</a>
       </div>
       <ul class="log-list">
         {% for row in latest_logs %}
         <li>
           <a class="log-line" href="{{ url_for('student_detail', student_id=row.student_id) }}#log-{{ row.id }}">
             <span class="log-date">{{ row.date[5:].replace('-', '/') }}</span>
-            <span class="log-who">{{ row.student_name }}{% if row.grade %} <small class="muted">{{ row.grade }}-{{ row.class_no }}</small>{% endif %}</span>
+            <span class="log-who">{{ row.student_name }}{% if row.grade %} <small class="muted num">{{ row.grade }}-{{ row.class_no }}</small>{% endif %}</span>
             <span class="tag">{{ row.type }}</span>
             <span class="log-summary">{{ row.summary }}</span>
           </a>
@@ -64,28 +74,14 @@
     </section>
   </div>
 
-  <aside class="home-side">
-    <section class="card">
-      <div class="card-head">
-        <h2>오늘 일정</h2>
-        <a class="small" href="{{ url_for('schedule') }}">+ 일정 추가</a>
-      </div>
-      <ul class="sched-list">
-        {% for row in today_schedules %}
-          {{ schedule_item(row, url_for('index')) }}
-        {% else %}
-          <li class="empty">오늘 잡힌 일정이 없습니다.</li>
-        {% endfor %}
-      </ul>
-    </section>
+  <aside class="home-side card todo-card" aria-labelledby="todo-h">
+    <h2 id="todo-h">할 일</h2>
 
     {% if overdue_schedules %}
-    <section class="card attention">
-      <div class="card-head">
-        <h2>기록이 안 된 지난 일정 <span class="count">{{ overdue_schedules | length }}</span></h2>
-      </div>
-      <p class="muted small">상담을 했으면 <b>기록하기</b>, 안 했으면 <b>취소</b>를 눌러 정리하세요.</p>
-      <ul class="sched-list">
+    <section class="todo-group attention" aria-labelledby="overdue-h">
+      <h3 id="overdue-h">{{ icon('alert') }}기록이 안 된 지난 일정 {{ overdue_schedules | length }}건</h3>
+      <p class="muted small" style="margin:0 0 .4rem">상담했으면 <b>기록하기</b>, 안 했으면 <b>안 했음</b>을 눌러 정리하세요.</p>
+      <ul class="sched-list attention-box">
         {% for row in overdue_schedules %}
           {{ schedule_item(row, url_for('index'), show_date=True) }}
         {% endfor %}
@@ -93,19 +89,33 @@
     </section>
     {% endif %}
 
-    <section class="card">
-      <div class="card-head"><h2>다가오는 7일</h2></div>
+    <section class="todo-group" aria-labelledby="today-h">
+      <div class="section-head" style="margin-bottom:0">
+        <h3 id="today-h">오늘</h3>
+        <a class="small" href="{{ url_for('schedule') }}">일정 추가</a>
+      </div>
+      <ul class="sched-list">
+        {% for row in today_schedules %}
+          {{ schedule_item(row, url_for('index')) }}
+        {% else %}
+          <li class="muted small" style="padding:.4rem 0">오늘 잡힌 일정이 없습니다.</li>
+        {% endfor %}
+      </ul>
+    </section>
+
+    <section class="todo-group" aria-labelledby="week-h">
+      <h3 id="week-h">다가오는 7일</h3>
       <ul class="sched-list">
         {% for row in upcoming_schedules %}
           {{ schedule_item(row, url_for('index'), show_date=True) }}
         {% else %}
-          <li class="empty">예정된 일정이 없습니다.</li>
+          <li class="muted small" style="padding:.4rem 0">예정된 일정이 없습니다.</li>
         {% endfor %}
       </ul>
     </section>
 
     <p class="muted small backup-note">
-      {% if last_backup %}마지막 백업: {{ last_backup[15:19] }}-{{ last_backup[19:21] }}-{{ last_backup[21:23] }}{% else %}아직 백업이 없습니다{% endif %}
+      {% if last_backup %}마지막 백업 {{ last_backup[15:19] }}-{{ last_backup[19:21] }}-{{ last_backup[21:23] }}{% else %}아직 백업이 없습니다{% endif %}
       · <a href="{{ url_for('settings') }}#backup">백업 관리</a>
     </p>
   </aside>

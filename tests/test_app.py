@@ -141,7 +141,7 @@ def test_attachment_keeps_korean_name(client):
     data = log_payload(sid)
     data["attachments"] = (BytesIO(b"x"), "상담자료.hwp")
     r = client.post("/logs/new", data=data, content_type="multipart/form-data", follow_redirects=True)
-    m = re.search(r"/attachments/(\d+)\">📎 ([^<]+)", r.get_data(as_text=True))
+    m = re.search(r"/attachments/(\d+)\">(?:<svg.*?</svg>)?([^<]+)</a>", r.get_data(as_text=True), re.S)
     assert m and m.group(2) == "상담자료.hwp"
     d = client.get(f"/attachments/{m.group(1)}")
     assert "%EC%83%81%EB%8B%B4" in d.headers["Content-Disposition"]
@@ -266,3 +266,28 @@ def test_restore_rejects_path_traversal(client):
     r = client.post("/backup/restore", data={"backup_file": (buf, "evil.zip")}, content_type="multipart/form-data", follow_redirects=True)
     assert "허용되지 않는 항목" in r.get_data(as_text=True)
     assert not (Path(_TMP) / "evil.txt").exists()
+
+
+def test_log_form_shows_inline_error(client):
+    sid = make_student(client, "90020", "오류표시")
+    data = log_payload(sid)
+    data["summary"] = ""
+    r = client.post("/logs/new", data=data)
+    html = r.get_data(as_text=True)
+    assert 'class="error-summary"' in html
+    assert 'href="#f-summary"' in html
+    assert re.search(r'id="f-summary"[^>]*aria-invalid="true"', html)
+    assert 'id="err-summary"' in html
+    # 학생이 없으면 학생 칸에 오류가 붙는다
+    data = log_payload(sid)
+    data["student_id"] = ""
+    html = client.post("/logs/new", data=data).get_data(as_text=True)
+    assert 'data-invalid="1"' in html and 'href="#student-input"' in html
+
+
+def test_pages_have_one_h1_and_skip_link(client):
+    sid = make_student(client, "90021", "제목확인")
+    for url in ["/", "/students", "/schedule", "/stats", "/settings", f"/students/{sid}", "/logs/new", "/settings/counsel-types"]:
+        html = client.get(url).get_data(as_text=True)
+        assert html.count("<h1") == 1, url
+        assert 'href="#main"' in html and 'id="main"' in html, url

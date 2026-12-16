@@ -1,31 +1,33 @@
 {% extends "base.html" %}
+{% from "_macros.html" import error_summary %}
+{% from "_icons.html" import icon %}
 {% block title %}상담 기록 수정 - 상담일지{% endblock %}
 {% block content %}
-<section class="card form-card">
-  <div class="card-head">
-    <h2>상담 기록 수정</h2>
-    <a class="small" href="{{ url_for('student_detail', student_id=log.student_id) }}">← 학생 페이지로</a>
-  </div>
-  <form method="post" enctype="multipart/form-data" class="log-form" data-draft-key="log-edit-{{ log.id }}" data-draft-restore="1">
+<div class="form-card">
+  <a class="back-link" href="{{ url_for('student_detail', student_id=log.student_id) }}#log-{{ log.id }}">학생 페이지로 돌아가기</a>
+  <div class="page-head"><h1>상담 기록 수정</h1></div>
+  {{ error_summary(field_errors) }}
+  <form method="post" enctype="multipart/form-data" class="card log-form" novalidate data-busy data-guard data-draft-key="log-edit-{{ log.id }}" data-draft-restore="1">
     {% include "_log_form.html" %}
-    <div class="field">
-      <span class="field-label">첨부파일</span>
+    <fieldset class="field">
+      <legend class="field-label">첨부파일</legend>
       {% if attachments %}
       <ul class="attach-list">
         {% for f in attachments %}
         <li>
-          <a href="{{ url_for('download_attachment', attachment_id=f.id) }}">📎 {{ f.original_name }}</a>
+          <a href="{{ url_for('download_attachment', attachment_id=f.id) }}">{{ icon('clip') }}{{ f.original_name }}</a>
           <label class="small muted"><input type="checkbox" name="delete_attachment" value="{{ f.id }}"> 삭제</label>
         </li>
         {% endfor %}
       </ul>
       {% endif %}
-      <input type="file" name="attachments" multiple>
-    </div>
+      <label for="f-attachments" class="sr-only">첨부파일 추가</label>
+      <input type="file" name="attachments" id="f-attachments" multiple>
+    </fieldset>
     <div class="button-row form-actions">
       <button class="btn btn-primary" type="submit">수정 저장</button>
-      <a class="btn btn-ghost" href="{{ url_for('student_detail', student_id=log.student_id) }}">취소</a>
+      <a class="push-right" href="{{ url_for('student_detail', student_id=log.student_id) }}">취소</a>
     </div>
   </form>
-</section>
+</div>
 {% endblock %}

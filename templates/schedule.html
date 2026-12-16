@@ -1,14 +1,15 @@
 {% extends "base.html" %}
 {% block title %}일정 - 상담일지{% endblock %}
 {% block content %}
+<div class="page-head"><h1>일정</h1></div>
 <div class="schedule-grid">
   <section class="card calendar-card">
     <div class="calendar-header">
       <h2>{{ month_title }}</h2>
       <div class="calendar-nav">
-        <a class="btn btn-sm btn-ghost" href="{{ url_for('schedule', month=prev_month, date=prev_month ~ '-01') }}">◀</a>
+        <a class="btn btn-sm btn-ghost" href="{{ url_for('schedule', month=prev_month, date=prev_month ~ '-01') }}" aria-label="이전 달">◀</a>
         <a class="btn btn-sm btn-ghost" href="{{ url_for('schedule') }}">오늘</a>
-        <a class="btn btn-sm btn-ghost" href="{{ url_for('schedule', month=next_month, date=next_month ~ '-01') }}">▶</a>
+        <a class="btn btn-sm btn-ghost" href="{{ url_for('schedule', month=next_month, date=next_month ~ '-01') }}" aria-label="다음 달">▶</a>
       </div>
     </div>
 
@@ -49,7 +50,7 @@
               <span class="badge badge-{{ row.status }}">{{ status_labels.get(row.status, row.status) }}</span>
             {% endif %}
             <details class="menu">
-              <summary class="btn btn-sm btn-ghost">⋯</summary>
+              <summary class="btn btn-sm btn-ghost" aria-label="{{ row.student_name or row.title }} 일정 메뉴">⋯</summary>
               <div class="menu-body">
                 <a class="small" href="{{ url_for('schedule', date=selected_date, month=selected_month, edit_id=row.id) }}#schedule-form">수정</a>
                 {% if row.status == 'planned' %}
@@ -85,7 +86,7 @@
       </div>
       <form method="post" class="stack">
         <input type="hidden" name="edit_id" value="{{ edit_schedule.id if edit_schedule else '' }}">
-        <label class="field">학생 <small class="muted">(선택)</small>
+        <label class="field"><span class="field-label">학생 <small class="muted">선택</small></span>
           <div class="student-picker" data-name="student_id"
                data-value="{{ edit_schedule.student_id if edit_schedule and edit_schedule.student_id else (prefill_student.id if prefill_student else '') }}"></div>
         </label>

@@ -1,67 +1,84 @@
-{% from "_macros.html" import type_chips %}
-{# values, counsel_types, main_categories, sub_categories, media_types, period_suggestions 필요 #}
+{% from "_macros.html" import type_chips, field_error, invalid %}
+{# values, counsel_types, main_categories, sub_categories, media_types, period_suggestions, field_errors 필요 #}
+{% set errs = field_errors or {} %}
 <div class="form-row">
-  <label class="field grow">학생
-    <div class="student-picker" data-name="student_id" data-value="{{ values.student_id }}" data-required="1" {% if not values.student_id %}data-autofocus="1"{% endif %}></div>
-  </label>
-  <label class="field">상담일
-    <input type="date" name="date" id="log-date" value="{{ values.date }}" required>
-  </label>
-  <label class="field">교시
-    <input name="counsel_period" value="{{ values.counsel_period }}" list="period-options" placeholder="예: 점심시간" size="10">
-  </label>
+  <div class="field grow">
+    <label for="student-input">학생</label>
+    <div class="student-picker" data-name="student_id" data-input-id="student-input" data-value="{{ values.student_id }}" data-required="1"
+      {% if errs.student_id %}data-invalid="1" data-describedby="err-student_id"{% endif %}
+      {% if not values.student_id %}data-autofocus="1"{% endif %}></div>
+    {{ field_error(errs, 'student_id') }}
+  </div>
+  <div class="field">
+    <label for="f-date">상담일</label>
+    <input type="date" name="date" id="f-date" value="{{ values.date }}" required {{ invalid(errs, 'date') }}>
+    {{ field_error(errs, 'date') }}
+  </div>
+  <div class="field">
+    <label for="f-counsel_period">교시</label>
+    <input name="counsel_period" id="f-counsel_period" value="{{ values.counsel_period }}" list="period-options" placeholder="예: 점심시간…" size="10" autocomplete="off">
+  </div>
 </div>
 <datalist id="period-options">
   {% for p in period_suggestions %}<option value="{{ p }}">{% endfor %}
 </datalist>
 
+{{ type_chips(counsel_types, values.type, manage_url=url_for('counsel_types_settings'), error=errs.get('type')) }}
+
 <div class="field">
-  <span class="field-label">상담유형 <a class="small muted" href="{{ url_for('counsel_types_settings') }}">유형 관리</a></span>
-  {{ type_chips(counsel_types, values.type) }}
+  <label for="f-summary">한 줄 요약 <span class="req">(필수)</span></label>
+  <input name="summary" id="f-summary" value="{{ values.summary }}" required maxlength="200" autocomplete="off" placeholder="예: 진로 고민, 부모님과 의견 차이…" {{ invalid(errs, 'summary') }}>
+  {{ field_error(errs, 'summary') }}
+</div>
+<div class="field">
+  <label for="f-detail">상담 내용</label>
+  <textarea name="detail" id="f-detail" class="autogrow" rows="5" autocomplete="off" placeholder="학생이 한 말, 관찰한 점, 상담자가 한 개입 등…">{{ values.detail }}</textarea>
+  <p class="field-hint">쓰는 동안 이 컴퓨터에 자동으로 임시 저장됩니다.</p>
+</div>
+<div class="field">
+  <label for="f-action_plan">조치 · 추후 계획</label>
+  <textarea name="action_plan" id="f-action_plan" class="autogrow" rows="2" autocomplete="off" placeholder="예: 담임 협의, 2주 뒤 재상담…">{{ values.action_plan }}</textarea>
 </div>
 
-<label class="field">한 줄 요약
-  <input name="summary" value="{{ values.summary }}" required maxlength="200" placeholder="예: 진로 고민 - 부모님과 의견 차이">
-</label>
-<label class="field">상담 내용
-  <textarea name="detail" class="autogrow" rows="5" placeholder="학생이 한 말, 관찰한 점, 상담자가 한 개입 등">{{ values.detail }}</textarea>
-</label>
-<label class="field">조치 · 추후 계획
-  <textarea name="action_plan" class="autogrow" rows="2" placeholder="예: 담임 협의, 2주 후 재상담">{{ values.action_plan }}</textarea>
-</label>
-
-<div class="field">
-  <span class="field-label">다음 상담일 <small class="muted">입력하면 일정에 자동으로 들어갑니다</small></span>
+<fieldset class="field" id="field-next_date">
+  <legend class="field-label">다음 상담일 <small class="muted">고르면 일정에 자동으로 들어갑니다</small></legend>
   <div class="button-row">
-    <input type="date" name="next_date" id="next-date" value="{{ values.next_date }}">
-    <button type="button" class="btn btn-sm btn-ghost" data-date-target="#next-date" data-base="#log-date" data-days="7">1주 뒤</button>
-    <button type="button" class="btn btn-sm btn-ghost" data-date-target="#next-date" data-base="#log-date" data-days="14">2주 뒤</button>
-    <button type="button" class="btn btn-sm btn-ghost" data-date-target="#next-date" data-base="#log-date" data-days="28">4주 뒤</button>
-    <button type="button" class="btn btn-sm btn-ghost" data-date-target="#next-date" data-days="">지우기</button>
+    <label for="f-next_date" class="sr-only">다음 상담일</label>
+    <input type="date" name="next_date" id="f-next_date" value="{{ values.next_date }}" {{ invalid(errs, 'next_date') }}>
+    <button type="button" class="btn btn-sm btn-ghost" data-date-target="#f-next_date" data-base="#f-date" data-days="7">1주 뒤</button>
+    <button type="button" class="btn btn-sm btn-ghost" data-date-target="#f-next_date" data-base="#f-date" data-days="14">2주 뒤</button>
+    <button type="button" class="btn btn-sm btn-ghost" data-date-target="#f-next_date" data-base="#f-date" data-days="28">4주 뒤</button>
+    <button type="button" class="link-btn" data-date-target="#f-next_date" data-days="">지우기</button>
   </div>
-</div>
+  {{ field_error(errs, 'next_date') }}
+</fieldset>
 
-<details class="fold" data-live-summary>
+<details class="fold" data-live-summary {% if errs.duration_minutes %}open{% endif %}>
   <summary>나이스 통계 항목 · 소요시간 <span class="live-summary muted"></span></summary>
   <div class="form-row">
-    <label class="field">대분류
-      <select name="main_category" data-summary-part="">
+    <div class="field">
+      <label for="f-main_category">대분류</label>
+      <select name="main_category" id="f-main_category" data-summary-part="">
         {% for v in main_categories %}<option value="{{ v }}" {% if values.main_category == v %}selected{% endif %}>{{ v }}</option>{% endfor %}
       </select>
-    </label>
-    <label class="field">중분류
-      <select name="sub_category" data-summary-part="">
+    </div>
+    <div class="field">
+      <label for="f-sub_category">중분류</label>
+      <select name="sub_category" id="f-sub_category" data-summary-part="">
         {% for v in sub_categories %}<option value="{{ v }}" {% if values.sub_category == v %}selected{% endif %}>{{ v }}</option>{% endfor %}
       </select>
-    </label>
-    <label class="field">상담매체
-      <select name="media_type" data-summary-part="">
+    </div>
+    <div class="field">
+      <label for="f-media_type">상담매체</label>
+      <select name="media_type" id="f-media_type" data-summary-part="">
         {% for v in media_types %}<option value="{{ v }}" {% if values.media_type == v %}selected{% endif %}>{{ v }}</option>{% endfor %}
       </select>
-    </label>
-    <label class="field">소요시간(분)
-      <input type="number" name="duration_minutes" min="1" step="1" value="{{ values.duration_minutes }}" placeholder="예: 40" data-summary-part="분">
-    </label>
+    </div>
+    <div class="field">
+      <label for="f-duration_minutes">소요시간(분)</label>
+      <input type="number" name="duration_minutes" id="f-duration_minutes" min="1" step="1" inputmode="numeric" value="{{ values.duration_minutes }}" placeholder="예: 40" data-summary-part="분" {{ invalid(errs, 'duration_minutes') }}>
+      {{ field_error(errs, 'duration_minutes') }}
+    </div>
   </div>
-  <p class="muted small">새 기록에는 지난번에 고른 값이 자동으로 채워집니다.</p>
+  <p class="field-hint">새 기록에는 지난번에 고른 값이 자동으로 채워집니다.</p>
 </details>

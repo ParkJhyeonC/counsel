@@ -487,7 +487,153 @@
     load();
   }
 
+
+  /* ---------- 한글 자동 입력: 키보드가 영문 상태여도 두벌식 한글로 바꿔 넣는다 ----------
+     운영체제 한글 입력기가 켜져 있으면(조합 중 keyCode 229) 아무것도 하지 않는다.
+     한/영 키를 누르면 이 화면에서는 꺼지고, 그다음부터는 키보드 한/영 키가 그대로 동작한다. */
+  var HG_CHO = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
+  var HG_JUNG = 'ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ';
+  var HG_JONG = ['', 'ㄱ', 'ㄲ', 'ㄳ', 'ㄴ', 'ㄵ', 'ㄶ', 'ㄷ', 'ㄹ', 'ㄺ', 'ㄻ', 'ㄼ', 'ㄽ', 'ㄾ', 'ㄿ', 'ㅀ', 'ㅁ', 'ㅂ', 'ㅄ', 'ㅅ', 'ㅆ', 'ㅇ', 'ㅈ', 'ㅊ', 'ㅋ', 'ㅌ', 'ㅍ', 'ㅎ'];
+  var HG_KEYS = { q: 'ㅂ', w: 'ㅈ', e: 'ㄷ', r: 'ㄱ', t: 'ㅅ', y: 'ㅛ', u: 'ㅕ', i: 'ㅑ', o: 'ㅐ', p: 'ㅔ',
+    a: 'ㅁ', s: 'ㄴ', d: 'ㅇ', f: 'ㄹ', g: 'ㅎ', h: 'ㅗ', j: 'ㅓ', k: 'ㅏ', l: 'ㅣ',
+    z: 'ㅋ', x: 'ㅌ', c: 'ㅊ', v: 'ㅍ', b: 'ㅠ', n: 'ㅜ', m: 'ㅡ' };
+  var HG_SHIFT = { q: 'ㅃ', w: 'ㅉ', e: 'ㄸ', r: 'ㄲ', t: 'ㅆ', o: 'ㅒ', p: 'ㅖ' };
+  var HG_VOWEL_PAIR = { 'ㅗㅏ': 'ㅘ', 'ㅗㅐ': 'ㅙ', 'ㅗㅣ': 'ㅚ', 'ㅜㅓ': 'ㅝ', 'ㅜㅔ': 'ㅞ', 'ㅜㅣ': 'ㅟ', 'ㅡㅣ': 'ㅢ' };
+  var HG_JONG_PAIR = { 'ㄱㅅ': 'ㄳ', 'ㄴㅈ': 'ㄵ', 'ㄴㅎ': 'ㄶ', 'ㄹㄱ': 'ㄺ', 'ㄹㅁ': 'ㄻ', 'ㄹㅂ': 'ㄼ', 'ㄹㅅ': 'ㄽ',
+    'ㄹㅌ': 'ㄾ', 'ㄹㅍ': 'ㄿ', 'ㄹㅎ': 'ㅀ', 'ㅂㅅ': 'ㅄ' };
+  var HG_JONG_SPLIT = {};
+  Object.keys(HG_JONG_PAIR).forEach(function (k) { HG_JONG_SPLIT[HG_JONG_PAIR[k]] = [k[0], k[1]]; });
+
+  function hangulAssemble(jamos) {
+    var out = '';
+    var cho = '', jung = '', jong = '';
+    function flush() {
+      if (cho && jung) {
+        out += String.fromCharCode(0xac00 + (HG_CHO.indexOf(cho) * 21 + HG_JUNG.indexOf(jung)) * 28 + HG_JONG.indexOf(jong));
+      } else {
+        out += cho + jung;
+      }
+      cho = jung = jong = '';
+    }
+    jamos.forEach(function (j) {
+      var isVowel = HG_JUNG.indexOf(j) >= 0;
+      if (!isVowel) {
+        if (cho && jung && !jong && HG_JONG.indexOf(j) > 0) { jong = j; return; }
+        if (jong && HG_JONG_PAIR[jong + j]) { jong = HG_JONG_PAIR[jong + j]; return; }
+        if (cho || jung) flush();
+        cho = j;
+        return;
+      }
+      if (jong) {
+        var moved = jong;
+        if (HG_JONG_SPLIT[jong]) { jong = HG_JONG_SPLIT[moved][0]; moved = HG_JONG_SPLIT[moved][1]; } else { jong = ''; }
+        flush();
+        cho = moved; jung = j;
+        return;
+      }
+      if (jung) {
+        if (HG_VOWEL_PAIR[jung + j]) { jung = HG_VOWEL_PAIR[jung + j]; return; }
+        flush();
+        jung = j;
+        return;
+      }
+      jung = j;
+    });
+    flush();
+    return out;
+  }
+
+  var HG_SKIP_NAME = /(key|token|secret|pass|email|mail|url|link|phone|tel|student_no|_no$|^no$|code|time|date|id$)/i;
+  function hangulTarget(el) {
+    if (!el || el.readOnly || el.disabled || el.closest('[data-latin]')) return false;
+    if (el.tagName === 'TEXTAREA') return true;
+    if (el.tagName !== 'INPUT') return false;
+    var type = (el.getAttribute('type') || 'text').toLowerCase();
+    if (type !== 'text' && type !== 'search') return false;
+    if ((el.getAttribute('inputmode') || '') && el.getAttribute('inputmode') !== 'text') return false;
+    return !HG_SKIP_NAME.test((el.name || '') + ' ' + (el.id || ''));
+  }
+
+  var IS_MAC = /Mac/i.test(navigator.platform || '');
+  function initHangulInput() {
+    var btn = document.querySelector('[data-hangul-toggle]');
+    var stored = null;
+    try { stored = localStorage.getItem('counselog-hangul'); } catch (e) { /* 저장소를 못 쓰면 기본값 */ }
+    var enabled = stored !== 'off';
+    var state = null; // { el, start, jamos, len }
+    var internal = false;
+
+    function paint() {
+      if (!btn) return;
+      btn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+      btn.title = enabled
+        ? '영문 키보드 상태여도 한글로 입력됩니다. 영어를 쓰려면 한/영 키를 누르세요.'
+        : '키보드 한/영 상태 그대로 입력됩니다.';
+    }
+    function reset() { state = null; }
+    paint();
+
+    if (btn) {
+      btn.addEventListener('click', function () {
+        enabled = !enabled;
+        reset();
+        try { localStorage.setItem('counselog-hangul', enabled ? 'on' : 'off'); } catch (e) { /* 무시 */ }
+        paint();
+      });
+    }
+
+    function write(el, jamos) {
+      var text = hangulAssemble(jamos);
+      el.setRangeText(text, state.start, state.start + state.len, 'end');
+      state.len = text.length;
+      internal = true;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      internal = false;
+    }
+
+    document.addEventListener('keydown', function (e) {
+      var el = e.target;
+      if (e.key === 'HangulMode' || e.code === 'Lang1' || e.code === 'AltRight' || (IS_MAC && e.key === 'CapsLock')) {
+        // 한/영 키를 누른 사람은 키보드로 직접 바꾸려는 것: 이 화면에서는 자동 입력을 멈춘다.
+        if (enabled) { enabled = false; reset(); paint(); }
+        return;
+      }
+      if (!enabled || e.isComposing || e.keyCode === 229 || !hangulTarget(el)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) { reset(); return; }
+
+      if (state && (state.el !== el || el.selectionStart !== el.selectionEnd || el.selectionStart !== state.start + state.len)) reset();
+
+      if (e.key === 'Backspace') {
+        if (state && state.jamos.length) {
+          e.preventDefault();
+          state.jamos.pop();
+          write(el, state.jamos);
+          if (!state.jamos.length) reset();
+        }
+        return;
+      }
+      var m = /^Key([A-Z])$/.exec(e.code || '');
+      if (!m) { if (e.key && e.key.length === 1 || e.key === 'Enter' || e.key.indexOf('Arrow') === 0) reset(); return; }
+      var letter = m[1].toLowerCase();
+      var jamo = (e.shiftKey && HG_SHIFT[letter]) || HG_KEYS[letter];
+      if (!jamo) return;
+      e.preventDefault();
+      if (!state) {
+        var s = el.selectionStart, end = el.selectionEnd;
+        state = { el: el, start: s, len: end - s, jamos: [] };
+      }
+      state.jamos.push(jamo);
+      write(el, state.jamos);
+    }, true);
+
+    document.addEventListener('input', function () { if (!internal) reset(); }, true);
+    document.addEventListener('mousedown', reset, true);
+    document.addEventListener('focusout', reset, true);
+    document.addEventListener('compositionstart', reset, true);
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
+    initHangulInput();
     initGlobalSearch();
     initPrevLogs();
     initTabs();

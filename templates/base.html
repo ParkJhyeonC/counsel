@@ -75,6 +75,7 @@
           <input id="global-search-input" type="search" role="combobox" aria-expanded="false" aria-controls="global-search-list" aria-autocomplete="list" autocomplete="off" placeholder="학생 찾기 · 이름, 초성, 학번  (Ctrl+K)">
           <ul id="global-search-list" role="listbox" aria-label="찾은 학생" hidden></ul>
         </div>
+        <button type="button" class="btn btn-secondary hangul-toggle" data-hangul-toggle aria-pressed="true">한글 자동</button>
         <button type="button" class="btn btn-secondary mask-toggle" data-mask-toggle aria-pressed="false">가림 모드</button>
         <a class="btn topbar-new" href="{{ url_for('new_log') }}"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>기록</a>
       </header>

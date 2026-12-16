@@ -53,11 +53,11 @@ if exist "%ROOT_DIR%\counselog.spec" del /q "%ROOT_DIR%\counselog.spec"
 
 if exist "%APP_ICON_ICO%" (
   echo [INFO] App icon detected: %APP_ICON_ICO%
-  "%VENV_PY%" -m PyInstaller --noconfirm --clean --windowed --name counselog --onedir --hidden-import holidays --add-data "templates;templates" --add-data "static;static" --icon "%APP_ICON_ICO%" app.py
+  "%VENV_PY%" -m PyInstaller --noconfirm --clean --windowed --name counselog --onedir --hidden-import holidays --collect-submodules anthropic --add-data "templates;templates" --add-data "static;static" --icon "%APP_ICON_ICO%" app.py
 ) else (
   echo [WARN] App icon not found: %APP_ICON_ICO%
   echo [HINT] Put ICO file at assets\counselog.ico to brand EXE/installer icons.
-  "%VENV_PY%" -m PyInstaller --noconfirm --clean --windowed --name counselog --onedir --hidden-import holidays --add-data "templates;templates" --add-data "static;static" app.py
+  "%VENV_PY%" -m PyInstaller --noconfirm --clean --windowed --name counselog --onedir --hidden-import holidays --collect-submodules anthropic --add-data "templates;templates" --add-data "static;static" app.py
 )
 if errorlevel 1 goto :error
 

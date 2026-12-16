@@ -704,7 +704,7 @@ tr:hover td { background: var(--tint); }
   position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: .75rem; flex-wrap: wrap;
   padding: .75rem 2rem; background: var(--surface); border-bottom: 1px solid var(--border);
 }
-.topbar .mask-toggle { margin-left: auto; }
+.topbar .hangul-toggle { margin-left: auto; }
 .topbar-new { gap: .375rem; padding: .5rem 1rem; }
 .global-search { position: relative; flex: 1 1 260px; max-width: 420px; }
 .global-search input { width: 100%; }
@@ -727,7 +727,7 @@ body.masked main input[type="text"], body.masked main input:not([type]), body.ma
   filter: blur(6px); transition: filter .15s;
 }
 body.masked main .pii:hover, body.masked main td:hover { filter: blur(6px); }
-.mask-toggle[aria-pressed="true"] { background: var(--primary-dark); color: #fff; border-color: var(--primary-dark); }
+.mask-toggle[aria-pressed="true"], .hangul-toggle[aria-pressed="true"] { background: var(--primary-dark); color: #fff; border-color: var(--primary-dark); }
 
 /* 휴대폰 아래 탭 */
 .tabbar { display: none; }
@@ -737,7 +737,7 @@ body.masked main .pii:hover, body.masked main td:hover { filter: blur(6px); }
   .sidebar { position: fixed; left: 0; top: 0; bottom: 0; transform: translateX(-100%); transition: transform .2s; box-shadow: 0 0 24px rgba(27, 32, 48, .2); }
   body.nav-open .sidebar { transform: none; }
   .topbar { padding: .5rem 1rem; }
-  .topbar .mask-toggle { margin-left: 0; }
+  .topbar .hangul-toggle { display: none; }
   .topbar-new { display: none; }
   main { padding: 1rem 1rem 6rem; }
   .settings-subnav { padding: .5rem 1rem; }
@@ -818,7 +818,7 @@ body.masked main .pii:hover, body.masked main td:hover { filter: blur(6px); }
 @media (max-width: 900px) {
   .topbar { flex-wrap: nowrap; }
   .global-search { min-width: 0; }
-  .mask-toggle { white-space: nowrap; padding: .5rem .75rem; }
+  .mask-toggle, .hangul-toggle { white-space: nowrap; padding: .5rem .75rem; }
   .today-head .page-title { font-size: 1.3rem; }
 }
 .side-school { display: block; font-size: .8rem; font-weight: 600; color: var(--muted); }
@@ -970,3 +970,7 @@ body.masked main .pii:hover, body.masked main td:hover { filter: blur(6px); }
 .event-chip.logged::before { content: "✓ "; font-weight: 700; }
 a.slot-done { text-decoration: none; }
 a.slot-done:hover { text-decoration: underline; }
+
+/* 학생 기록 순서 전환 */
+.timeline-tools { display: flex; align-items: center; gap: .75rem; margin-bottom: .75rem; }
+.seg-sm a { min-height: 34px; padding: 0 .8rem; font-size: .9rem; }

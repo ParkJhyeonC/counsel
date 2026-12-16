@@ -664,14 +664,10 @@ def create_app() -> Flask:
         theory_guide = get_case_concept_theory_guide(selected_theory)
 
         provider = get_ai_provider()
-        if provider == "gemini":
-            api_key = get_configured_gemini_api_key()
-            if not api_key:
-                return jsonify({"ok": False, "error": "활성화된 Gemini API 키가 없습니다. AI 설정에서 키를 등록하세요."}), 503
-        else:
-            api_key = get_configured_openai_api_key()
-            if not api_key:
-                return jsonify({"ok": False, "error": "활성화된 OpenAI API 키가 없습니다. AI 설정에서 키를 등록하세요."}), 503
+        api_key = get_configured_ai_api_key(provider)
+        if not api_key:
+            label = AI_PROVIDER_LABELS[provider]
+            return jsonify({"ok": False, "error": f"활성화된 {label} API 키가 없습니다. AI 설정에서 키를 등록하세요."}), 503
 
         log_rows = query_db(
             """
@@ -701,7 +697,13 @@ def create_app() -> Flask:
         )
 
         try:
-            if provider == "gemini":
+            if provider == "claude":
+                result_text = request_claude_case_conceptualization(
+                    api_key=api_key,
+                    system_prompt=system_prompt,
+                    user_prompt=case_context,
+                )
+            elif provider == "gemini":
                 result_text = request_gemini_case_conceptualization(
                     api_key=api_key,
                     system_prompt=system_prompt,
@@ -765,11 +767,33 @@ def create_app() -> Flask:
 
             if action == "set_provider":
                 provider = request.form.get("provider", "openai").strip().lower()
-                if provider not in {"openai", "gemini"}:
+                if provider not in AI_PROVIDER_LABELS:
                     flash("지원하지 않는 AI 제공자입니다.")
                 else:
                     set_app_setting("ai_provider", provider)
-                    flash(f"기본 AI 제공자를 {'OpenAI' if provider == 'openai' else 'Gemini'}로 설정했습니다.")
+                    flash(f"기본 AI 제공자를 {AI_PROVIDER_LABELS[provider]}로 설정했습니다.")
+                return redirect(url_for("ai_settings"))
+
+            if action == "clear_claude":
+                execute_db("DELETE FROM app_settings WHERE key = ?", ("claude_api_key",))
+                flash("Claude API 키를 삭제했습니다.")
+                return redirect(url_for("ai_settings"))
+
+            if action == "save_claude":
+                api_key = request.form.get("claude_api_key", "").strip()
+                model = request.form.get("claude_model", "").strip()
+                if model:
+                    if model not in CLAUDE_MODEL_IDS:
+                        flash("지원하지 않는 Claude 모델입니다.")
+                        return redirect(url_for("ai_settings"))
+                    set_app_setting("claude_model", model)
+                if api_key:
+                    set_app_setting("claude_api_key", api_key)
+                    flash("Claude 설정을 저장했습니다.")
+                elif model:
+                    flash("Claude 모델을 저장했습니다.")
+                else:
+                    flash("Claude API 키를 입력해주세요.")
                 return redirect(url_for("ai_settings"))
 
             if action == "clear_openai":
@@ -802,11 +826,14 @@ def create_app() -> Flask:
 
         openai_stored_key = get_app_setting("openai_api_key", "").strip()
         gemini_stored_key = get_app_setting("gemini_api_key", "").strip()
+        claude_stored_key = get_app_setting("claude_api_key", "").strip()
+        claude_key_masked = f"{'*' * max(len(claude_stored_key) - 4, 0)}{claude_stored_key[-4:]}" if claude_stored_key else ""
         openai_key_masked = f"{'*' * max(len(openai_stored_key) - 4, 0)}{openai_stored_key[-4:]}" if openai_stored_key else ""
         gemini_key_masked = f"{'*' * max(len(gemini_stored_key) - 4, 0)}{gemini_stored_key[-4:]}" if gemini_stored_key else ""
 
         has_openai_env_key = bool(os.environ.get("OPENAI_API_KEY", "").strip())
         has_gemini_env_key = bool(os.environ.get("GEMINI_API_KEY", "").strip())
+        has_claude_env_key = bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())
         provider = get_ai_provider()
 
         return render_template(
@@ -818,13 +845,30 @@ def create_app() -> Flask:
             has_gemini_stored_key=bool(gemini_stored_key),
             gemini_key_masked=gemini_key_masked,
             has_gemini_env_key=has_gemini_env_key,
+            has_claude_stored_key=bool(claude_stored_key),
+            claude_key_masked=claude_key_masked,
+            has_claude_env_key=has_claude_env_key,
+            claude_model=get_claude_model(),
+            claude_models=CLAUDE_MODELS,
+            claude_sdk_ready=claude_sdk_available(),
+            provider_labels=AI_PROVIDER_LABELS,
         )
 
     @app.route("/settings/ai/validate", methods=["POST"])
     def ai_settings_validate():
         payload = request.get_json(silent=True) or {}
         requested_provider = str(payload.get("provider", "")).strip().lower()
-        provider = requested_provider if requested_provider in {"openai", "gemini"} else get_ai_provider()
+        provider = requested_provider if requested_provider in AI_PROVIDER_LABELS else get_ai_provider()
+
+        if provider == "claude":
+            api_key = get_configured_claude_api_key()
+            if not api_key:
+                return jsonify({"ok": False, "message": "활성화된 Claude API 키가 없습니다."}), 200
+            try:
+                model_name = request_claude_api_health(api_key)
+                return jsonify({"ok": True, "message": f"정상: Claude 연결에 성공했습니다. (모델: {model_name})"}), 200
+            except RuntimeError as exc:
+                return jsonify({"ok": False, "message": str(exc)}), 200
 
         if provider == "gemini":
             api_key = get_configured_gemini_api_key()
@@ -2621,6 +2665,7 @@ def create_app() -> Flask:
         if request.method == "POST":
             student_id = request.form.get("student_id", "").strip()
             date = request.form.get("date", "").strip()
+            date = normalize_iso_date(date) or date
             log_type = request.form.get("type", "").strip()
             summary = request.form.get("summary", "").strip()
             detail = request.form.get("detail", "").strip()
@@ -2797,6 +2842,7 @@ def create_app() -> Flask:
         if request.method == "POST":
             student_id = request.form.get("student_id", "").strip()
             log_date = request.form.get("date", "").strip()
+            log_date = normalize_iso_date(log_date) or log_date
             log_type = request.form.get("type", "").strip()
             summary = request.form.get("summary", "").strip()
             detail = request.form.get("detail", "").strip()
@@ -3167,12 +3213,22 @@ def create_app() -> Flask:
             flash("학생을 찾을 수 없습니다.")
             return redirect(url_for("students"))
 
+        # 기록 순서: 날짜순(오래된 것부터, 기본) / 최신순. 한 번 고르면 기억합니다.
+        requested_order = request.args.get("order", "").strip().lower()
+        if requested_order in {"asc", "desc"}:
+            set_app_setting("timeline_order", requested_order)
+            log_order = requested_order
+        else:
+            log_order = get_app_setting("timeline_order", "asc").strip().lower()
+            if log_order not in {"asc", "desc"}:
+                log_order = "asc"
+        sql_dir = "ASC" if log_order == "asc" else "DESC"
         log_rows = query_db(
-            """
+            f"""
             SELECT id, date, type, summary, detail, action_plan, main_category, sub_category, media_type, counsel_period, duration_minutes, next_date, created_at
             FROM counsel_logs
             WHERE student_id = ?
-            ORDER BY date DESC, created_at DESC
+            ORDER BY date {sql_dir}, created_at {sql_dir}, id {sql_dir}
             """,
             (student_id,),
         )
@@ -3236,6 +3292,7 @@ def create_app() -> Flask:
             student=student,
             logs=logs_with_files,
             log_months=months,
+            log_order=log_order,
             roster=roster,
             referrals=referrals,
             absences=absences,
@@ -3626,6 +3683,13 @@ def init_db() -> None:
         add_column_if_missing(conn, "counsel_schedules", "linked_log_id", "INTEGER")
         # 이 상담일지를 낳은 일정(일정에서 '기록 쓰기'로 들어왔거나 같은 날 예정 일정과 묶인 경우)
         add_column_if_missing(conn, "counsel_logs", "schedule_id", "INTEGER")
+        # 예전에 '2026. 3. 5'처럼 저장된 날짜를 2026-03-05로 맞춰 날짜순 정렬이 어긋나지 않게 합니다.
+        for row in conn.execute(
+            "SELECT id, date FROM counsel_logs WHERE date IS NOT NULL AND date != '' AND date NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'"
+        ).fetchall():
+            fixed = normalize_iso_date(row[1])
+            if fixed:
+                conn.execute("UPDATE counsel_logs SET date = ? WHERE id = ?", (fixed, row[0]))
         add_column_if_missing(conn, "unexcused_absences", "is_active", "INTEGER NOT NULL DEFAULT 1")
         add_column_if_missing(conn, "unexcused_absences", "return_date", "TEXT")
         # 학년도 진급: 학생 상태·학년도, 상담 당시 학년/반 기록
@@ -4940,7 +5004,7 @@ def normalize_iso_date(raw: str) -> str:
     text = (raw or "").strip()
     if not text:
         return ""
-    for fmt in ["%Y-%m-%d", "%Y/%m/%d", "%Y. %m. %d.", "%Y.%m.%d", "%Y-%m-%d %H:%M:%S"]:
+    for fmt in ["%Y-%m-%d", "%Y/%m/%d", "%Y. %m. %d.", "%Y. %m. %d", "%Y.%m.%d.", "%Y.%m.%d", "%Y-%m-%d %H:%M:%S"]:
         try:
             return datetime.strptime(text, fmt).date().isoformat()
         except ValueError:
@@ -5042,9 +5106,119 @@ def get_case_concept_theory_guide(theory_value: str) -> str:
     return CASE_CONCEPT_THEORIES[0]["guide"]
 
 
+AI_PROVIDER_LABELS = {"openai": "OpenAI", "gemini": "Gemini", "claude": "Claude"}
+
+# 설정 화면에서 고를 수 있는 Claude 모델. 첫 항목이 기본값이다.
+CLAUDE_MODELS = [
+    {"id": "claude-opus-5-5", "label": "Claude Opus 5.5 (기본 · 가장 꼼꼼함)"},
+    {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5 (빠르고 저렴함)"},
+    {"id": "claude-haiku-5-5", "label": "Claude Haiku 5.5 (가장 빠르고 저렴함)"},
+]
+CLAUDE_MODEL_IDS = {m["id"] for m in CLAUDE_MODELS}
+# 안전 분류기가 요청을 거절하면 서버가 다른 모델로 다시 시도하게 한다(Haiku는 지원하지 않음).
+CLAUDE_FALLBACK_MODELS = {"claude-opus-5-5", "claude-sonnet-5-5"}
+
+
 def get_ai_provider() -> str:
     provider = get_app_setting("ai_provider", "openai").strip().lower()
-    return provider if provider in {"openai", "gemini"} else "openai"
+    return provider if provider in AI_PROVIDER_LABELS else "openai"
+
+
+def get_configured_ai_api_key(provider: str) -> str:
+    if provider == "claude":
+        return get_configured_claude_api_key()
+    if provider == "gemini":
+        return get_configured_gemini_api_key()
+    return get_configured_openai_api_key()
+
+
+def get_configured_claude_api_key() -> str:
+    row = query_db("SELECT value FROM app_settings WHERE key = ?", ("claude_api_key",), one=True)
+    if row and row["value"].strip():
+        return row["value"].strip()
+    return os.environ.get("ANTHROPIC_API_KEY", "").strip()
+
+
+def get_claude_model() -> str:
+    stored = get_app_setting("claude_model", "").strip()
+    if stored in CLAUDE_MODEL_IDS:
+        return stored
+    env_model = os.environ.get("CLAUDE_MODEL", "").strip()
+    return env_model or CLAUDE_MODELS[0]["id"]
+
+
+def claude_sdk_available() -> bool:
+    import importlib.util
+    return importlib.util.find_spec("anthropic") is not None
+
+
+def _claude_client(api_key: str):
+    try:
+        import anthropic
+    except ImportError as exc:
+        raise RuntimeError(
+            "Claude를 쓰려면 anthropic 패키지가 필요합니다. 프로그램을 다시 실행하면 자동 설치되고, "
+            "직접 설치하려면 'pip install -r requirements.txt'를 실행하세요."
+        ) from exc
+    return anthropic, anthropic.Anthropic(api_key=api_key, timeout=180.0, max_retries=2)
+
+
+def _claude_error_message(anthropic: Any, exc: Exception) -> str:
+    if isinstance(exc, anthropic.AuthenticationError):
+        return "Claude API 키가 올바르지 않습니다. 키를 다시 확인하세요."
+    if isinstance(exc, anthropic.PermissionDeniedError):
+        return "이 API 키로는 선택한 Claude 모델을 쓸 권한이 없습니다."
+    if isinstance(exc, anthropic.NotFoundError):
+        return "선택한 Claude 모델을 찾을 수 없습니다. AI 설정에서 다른 모델을 골라 보세요."
+    if isinstance(exc, anthropic.RateLimitError):
+        return "Claude 사용량 한도에 걸렸습니다. 잠시 뒤 다시 시도하세요."
+    if isinstance(exc, anthropic.APIStatusError):
+        return f"Claude API 오류({exc.status_code}): {exc.message}"
+    if isinstance(exc, anthropic.APIConnectionError):
+        return "Claude API 연결에 실패했습니다. 네트워크를 확인하세요."
+    return f"Claude API 오류: {exc}"
+
+
+def request_claude_api_health(api_key: str) -> str:
+    anthropic, client = _claude_client(api_key)
+    model = get_claude_model()
+    try:
+        info = client.models.retrieve(model)
+    except anthropic.APIError as exc:
+        raise RuntimeError(_claude_error_message(anthropic, exc)) from exc
+    return getattr(info, "display_name", None) or model
+
+
+def request_claude_case_conceptualization(api_key: str, system_prompt: str, user_prompt: str) -> str:
+    anthropic, client = _claude_client(api_key)
+    model = get_claude_model()
+    params: dict[str, Any] = {
+        "model": model,
+        "max_tokens": 16000,
+        "system": system_prompt,
+        "messages": [{"role": "user", "content": user_prompt}],
+        "output_config": {"effort": "medium"},
+    }
+    try:
+        if model in CLAUDE_FALLBACK_MODELS:
+            response = client.beta.messages.create(
+                betas=["server-side-fallback-2026-07-01"],
+                fallbacks="default",
+                **params,
+            )
+        else:
+            response = client.messages.create(**params)
+    except anthropic.APIError as exc:
+        raise RuntimeError(_claude_error_message(anthropic, exc)) from exc
+
+    if response.stop_reason == "refusal":
+        raise RuntimeError("Claude가 이 요청에 대한 답변을 거절했습니다. 기록 내용을 조정해 다시 시도하세요.")
+    text = "".join(block.text for block in response.content if block.type == "text").strip()
+    if not text:
+        raise RuntimeError("Claude 응답에서 텍스트를 찾지 못했습니다.")
+    if response.stop_reason == "max_tokens":
+        text += "\n\n(응답이 길어 중간에 끊겼습니다.)"
+    return text
 
 
 def get_configured_gemini_api_key() -> str:

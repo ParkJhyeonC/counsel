@@ -201,7 +201,7 @@ scripts\build_setup_windows.bat
 
 학생 상세 화면(`students/<id>`)에서 **사례개념화 초안 생성** 버튼을 사용할 수 있습니다.
 
-1. OpenAI 또는 Gemini 키를 준비
+1. OpenAI, Gemini 또는 Claude 키를 준비 (가장 쉬운 방법은 `설정 → AI` 화면에 키를 붙여 넣는 것)
    - OpenAI (macOS/Linux)
    ```bash
    export OPENAI_API_KEY="여기에_키"
@@ -212,15 +212,21 @@ scripts\build_setup_windows.bat
    export GEMINI_API_KEY="여기에_키"
    export GEMINI_MODEL="gemini-2.0-flash"   # 선택(미설정 시 자동 fallback)
    ```
+   - Claude (macOS/Linux) — 키는 Claude 콘솔(platform.claude.com)에서 발급
+   ```bash
+   export ANTHROPIC_API_KEY="여기에_키"
+   export CLAUDE_MODEL="claude-opus-5-5"   # 선택(설정 화면에서도 고를 수 있음)
+   ```
    - Windows(CMD)
    ```bat
    set OPENAI_API_KEY=여기에_키
    set OPENAI_MODEL=gpt-4.1-mini
    set GEMINI_API_KEY=여기에_키
    set GEMINI_MODEL=gemini-2.0-flash
+   set ANTHROPIC_API_KEY=여기에_키
    ```
 2. `scripts/run.sh` 또는 `scripts\run.bat`로 앱 실행
-3. `설정 → AI`에서 기본 제공자(OpenAI/Gemini)와 API 키를 등록(또는 환경변수 사용)
+3. `설정 → AI`에서 기본 제공자(OpenAI/Gemini/Claude)와 API 키를 등록(Claude는 모델도 선택: Opus 5.5 기본, Sonnet 5.5, Haiku 5.5)(또는 환경변수 사용)
 4. `AI 키 활성화 테스트` 버튼으로 선택된 제공자의 키 활성화 여부 확인
 5. 학생 상세 페이지에서 사례개념화 이론 기반(통합/CBT/해결중심 등)을 선택 후 초안 생성
 

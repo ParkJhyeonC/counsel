@@ -52,6 +52,15 @@
         <h2 class="tab-fallback-title">상담 기록</h2>
         <div class="logs-layout">
           <div class="timeline">
+            {% if logs %}
+            <div class="timeline-tools">
+              <span class="muted">기록 {{ logs | length }}건</span>
+              <nav class="seg seg-sm" aria-label="기록 순서">
+                <a href="{{ url_for('student_detail', student_id=student.id, order='asc') }}#logs"{% if log_order == 'asc' %} aria-current="page"{% endif %}>날짜순</a>
+                <a href="{{ url_for('student_detail', student_id=student.id, order='desc') }}#logs"{% if log_order == 'desc' %} aria-current="page"{% endif %}>최신순</a>
+              </nav>
+            </div>
+            {% endif %}
             {% for month in log_months %}
             <h3 class="timeline-month">{{ month.label }}</h3>
             <ol>

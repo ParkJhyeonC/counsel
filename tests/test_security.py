@@ -161,3 +161,70 @@ def test_logs_without_schedule_show_in_schedule(unlocked, app_module):
     unlocked.post("/logs/new", data={**base, "student_id": str(kim), "date": "2026-03-04", "summary": "방과후 다시 찾아옴"})
     week = unlocked.get("/schedule?date=2026-03-04").get_data(as_text=True)
     assert "방과후 다시 찾아옴" in week and "예약대로 만남" not in week
+
+
+def test_student_timeline_order_toggle(unlocked, app_module):
+    import sqlite3
+    conn = sqlite3.connect(app_module.DB_PATH)
+    conn.execute("INSERT INTO students(student_no, name, grade, class_no, class_name) VALUES ('10101','홍길동','1','1','1-1')")
+    conn.commit()
+    sid = conn.execute("SELECT id FROM students").fetchone()[0]
+    base = {"student_id": str(sid), "type": "진로", "main_category": "상담", "sub_category": "개인상담", "media_type": "면담", "_csrf": unlocked.csrf}
+    for d, summary in [("2026-04-10", "둘째 만남"), ("2026-03-05", "첫 만남"), ("2026-05-01", "셋째 만남")]:
+        unlocked.post("/logs/new", data={**base, "date": d, "summary": summary})
+    html = unlocked.get(f"/students/{sid}").get_data(as_text=True)
+    assert html.index("첫 만남") < html.index("둘째 만남") < html.index("셋째 만남")
+    html = unlocked.get(f"/students/{sid}?order=desc").get_data(as_text=True)
+    assert html.index("셋째 만남") < html.index("둘째 만남") < html.index("첫 만남")
+    # 고른 순서는 기억됨
+    html = unlocked.get(f"/students/{sid}").get_data(as_text=True)
+    assert html.index("셋째 만남") < html.index("첫 만남")
+
+
+def test_claude_provider_settings_and_request(unlocked, app_module, monkeypatch):
+    resp = unlocked.post("/settings/ai", data={"action": "save_claude", "claude_api_key": "sk-ant-test-1234", "claude_model": "claude-sonnet-5-5", "_csrf": unlocked.csrf})
+    assert resp.status_code == 302
+    unlocked.post("/settings/ai", data={"action": "set_provider", "provider": "claude", "_csrf": unlocked.csrf})
+    html = unlocked.get("/settings/ai").get_data(as_text=True)
+    assert "Claude API 키 등록" in html and "1234" in html and "sk-ant-test" not in html
+    assert 'value="claude-sonnet-5-5" selected' in html
+
+    calls = {}
+
+    class FakeBlock:
+        type = "text"
+        text = "1) 핵심문제 ..."
+
+    class FakeResponse:
+        stop_reason = "end_turn"
+        content = [FakeBlock()]
+
+    class FakeMessages:
+        def create(self, **kwargs):
+            calls.update(kwargs)
+            return FakeResponse()
+
+    class FakeBeta:
+        messages = FakeMessages()
+
+    class FakeClient:
+        beta = FakeBeta()
+        messages = FakeMessages()
+
+    import anthropic
+    monkeypatch.setattr(app_module, "_claude_client", lambda key: (anthropic, FakeClient()))
+
+    import sqlite3
+    conn = sqlite3.connect(app_module.DB_PATH)
+    conn.execute("INSERT INTO students(student_no, name, grade, class_no, class_name) VALUES ('10101','홍길동','1','1','1-1')")
+    conn.commit()
+    sid = conn.execute("SELECT id FROM students").fetchone()[0]
+    unlocked.post("/logs/new", data={"student_id": str(sid), "date": "2026-03-05", "type": "진로", "summary": "홍길동과 진로 고민",
+                                     "main_category": "상담", "sub_category": "개인상담", "media_type": "면담", "_csrf": unlocked.csrf})
+    resp = unlocked.post(f"/students/{sid}/ai/case-conceptualization", json={"theory": "integrative"}, headers={"X-CSRF-Token": unlocked.csrf})
+    data = resp.get_json()
+    assert data["ok"] and data["result"].startswith("1) 핵심문제")
+    assert calls["model"] == "claude-sonnet-5-5"
+    assert calls["fallbacks"] == "default"
+    sent = calls["messages"][0]["content"]
+    assert "홍길동" not in sent and "길동" not in sent

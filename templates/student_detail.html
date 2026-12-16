@@ -1,18 +1,19 @@
 {% extends "base.html" %}
+{% from "_ui.html" import avatar %}
 {% block content %}
 <div class="master-detail">
   {% if roster %}
-  <nav class="roster" aria-label="{{ student.class_name }} 학생">
+  <nav class="roster card" aria-label="{{ student.class_name }} 학생">
     <div class="roster-head">
       <p class="roster-title">{{ student.class_name }} <span class="muted">{{ roster | length }}명</span></p>
-      <a href="{{ url_for('students', **{'class': student.class_name}) }}">다른 반</a>
+      <a href="{{ url_for('students', **{'class': student.class_name}) }}">다른 반 →</a>
     </div>
     <ul>
       {% for r in roster %}
       <li><a class="roster-row{% if r.id == student.id %} current{% endif %}" href="{{ url_for('student_detail', student_id=r.id) }}"{% if r.id == student.id %} aria-current="page"{% endif %}>
-        <span class="roster-no num">{{ r.student_no[-2:] }}</span>
-        <span class="pii">{{ r.name }}</span>
-        <span class="roster-tags">{% if r.log_count %}<span class="badge">상담 {{ r.log_count }}</span>{% endif %}{% if r.referral_count %}<span class="badge badge-alert">의뢰</span>{% endif %}</span>
+        {{ avatar(r.name, r.id, 'sm') }}
+        <span class="roster-name"><b class="pii">{{ r.name }}</b><small class="num">{{ r.student_no[-2:] }}번{% if r.log_count %} · 상담 {{ r.log_count }}{% endif %}</small></span>
+        {% if r.referral_count %}<span class="tag tag-warn">의뢰</span>{% endif %}
       </a></li>
       {% endfor %}
     </ul>
@@ -20,38 +21,62 @@
   {% endif %}
 
   <div class="detail">
-    <div class="detail-head">
-      <div>
-        <p class="muted m-0 num">{{ student.class_name or '반 미지정' }}{% if student.class_no %} · {{ student.student_no }}{% endif %}{% if student.school_year %} · {{ student.school_year }}학년도{% endif %}</p>
-        <h1 class="page-title pii">{{ student.name }}</h1>
-        <div class="chip-row">
-          <span class="badge">상담 {{ logs | length }}회</span>
-          {% if logs %}<span class="badge">마지막 {{ logs[0].log.date }}</span>{% endif %}
-          {% if referrals %}<span class="badge badge-alert">담임 의뢰 {{ referrals | length }}건</span>{% endif %}
-          {% if student.status != '재학' %}<span class="badge">{{ student.status }}</span>{% endif %}
-        </div>
+    <section class="card profile-card" aria-labelledby="student-name">
+      {{ avatar(student.name, student.id, 'lg') }}
+      <div class="profile-main">
+        <p class="profile-meta num">{{ student.class_name or '반 미지정' }}{% if student.class_no %} · {{ student.student_no }}{% endif %}{% if student.school_year %} · {{ student.school_year }}학년도{% endif %}{% if student.homeroom_teacher %} · 담임 <span class="pii">{{ student.homeroom_teacher }}</span>{% endif %}</p>
+        <h1 class="page-title pii" id="student-name">{{ student.name }}</h1>
+        <ul class="profile-pills" aria-label="요약">
+          <li class="pill">상담 <b>{{ logs | length }}회</b></li>
+          {% if next_schedule %}<li class="pill pill-accent">다음 상담 <b class="num">{{ next_schedule.schedule_date[5:] | replace('-', '/') }}</b> {{ next_schedule.schedule_time or '' }}</li>{% endif %}
+          {% if referrals %}<li class="pill pill-warn">담임 의뢰 <b>{{ referrals | length }}건</b></li>{% endif %}
+          {% if student.status != '재학' %}<li class="pill">{{ student.status }}</li>{% endif %}
+        </ul>
       </div>
-      <div class="button-row detail-actions">
+      <div class="profile-actions">
+        <a class="btn" href="{{ url_for('new_log', student_id=student.id) }}">기록 쓰기</a>
+        <a class="btn btn-secondary" href="{{ url_for('schedule', student_id=student.id) }}#schedule-form">일정 잡기</a>
         <details class="contact-reveal" data-auto-close="180">
           <summary class="btn btn-secondary">연락처 보기</summary>
           <p class="contact-box pii">학생 {{ student.phone or '없음' }} · 보호자 {{ student.guardian_phone or '없음' }}<br><span class="form-hint">3분 뒤 다시 가려집니다</span></p>
         </details>
-        <a class="btn" href="{{ url_for('new_log', student_id=student.id) }}">이 학생 기록 쓰기</a>
       </div>
-    </div>
+    </section>
 
     <div class="tabs" data-tabs>
-      <div role="tablist" aria-label="학생 정보" class="tablist" hidden>
-        <button role="tab" type="button" id="tab-logs" aria-controls="panel-logs">상담 기록 {{ logs | length }}</button>
-        <button role="tab" type="button" id="tab-ai" aria-controls="panel-ai">사례개념화 (AI)</button>
+      <div role="tablist" aria-label="학생 정보" class="tablist pill-tabs" hidden>
+        <button role="tab" type="button" id="tab-logs" aria-controls="panel-logs">상담 기록 <span class="tab-count">{{ logs | length }}</span></button>
         <button role="tab" type="button" id="tab-care" aria-controls="panel-care">결석·의뢰</button>
-        <button role="tab" type="button" id="tab-info" aria-controls="panel-info">기본 정보·출력</button>
+        <button role="tab" type="button" id="tab-ai" aria-controls="panel-ai">사례개념화 (AI)</button>
+        <button role="tab" type="button" id="tab-info" aria-controls="panel-info">정보·출력</button>
       </div>
 
       <section role="tabpanel" id="panel-logs" aria-labelledby="tab-logs" class="tabpanel">
         <h2 class="tab-fallback-title">상담 기록</h2>
         <div class="logs-layout">
-          <div class="timeline">
+          <div class="feed">
+            <form method="post" action="{{ url_for('new_log') }}" class="card inline-composer" data-busy data-validate data-draft="student_quick_{{ student.id }}">
+              <input type="hidden" name="student_id" value="{{ student.id }}">
+              <input type="hidden" name="date" value="{{ today_iso }}">
+              <input type="hidden" name="main_category" value="상담">
+              <input type="hidden" name="sub_category" value="개인상담">
+              <input type="hidden" name="media_type" value="면담">
+              <label class="ic-title" for="ic-summary"><span class="pii">{{ student.name }}</span> 학생과 나눈 이야기를 바로 남겨요</label>
+              <fieldset class="ic-types">
+                <legend class="sr-only">상담 유형</legend>
+                <div class="chip-row">
+                  {% for t in counsel_types[:8] %}
+                  <label class="type-chip"><input type="radio" name="type" value="{{ t.name }}" required{% if loop.first %} checked{% endif %}><span>{{ t.name }}</span></label>
+                  {% endfor %}
+                </div>
+              </fieldset>
+              <div class="composer-line">
+                <input id="ic-summary" name="summary" required maxlength="200" placeholder="한 줄 요약 · 오늘 날짜로 저장돼요" autocomplete="off">
+                <a class="btn btn-secondary" href="{{ url_for('new_log', student_id=student.id) }}">자세히</a>
+                <button class="btn" type="submit">저장</button>
+              </div>
+            </form>
+
             {% if logs %}
             <div class="timeline-tools">
               <span class="muted">기록 {{ logs | length }}건</span>
@@ -62,40 +87,51 @@
             </div>
             {% endif %}
             {% for month in log_months %}
-            <h3 class="timeline-month">{{ month.label }}</h3>
-            <ol>
+            <h3 class="feed-month">{{ month.label }}</h3>
+            <ol class="feed-list">
               {% for item in month.entries %}
-              <li class="tl-item">
-                <div class="tl-head">
-                  <strong class="num">{{ item.log.date[5:] | replace('-', '/') }}{% if item.log.counsel_period %} {{ item.log.counsel_period }}{% endif %}</strong>
-                  <span class="badge">{{ item.log.type }}</span>
-                  <a class="tl-edit" href="{{ url_for('edit_log', log_id=item.log.id) }}">열기</a>
+              {% set d = item.log.date %}
+              <li class="card log-card-b">
+                <div class="lc-head">
+                  <span class="lc-date num"><b>{{ d[5:] | replace('-', '/') }}</b>{% if item.weekday %} {{ item.weekday }}{% endif %}{% if item.log.counsel_period %} · {{ item.log.counsel_period }}{% endif %}</span>
+                  <span class="tag tag-plan">{{ item.log.type }}</span>
+                  <span class="lc-meta">{{ item.log.media_type or '면담' }}{% if item.log.duration_minutes %} · {{ item.log.duration_minutes }}분{% endif %}</span>
+                  <a class="btn btn-sm btn-secondary lc-open" href="{{ url_for('edit_log', log_id=item.log.id) }}">열기</a>
                 </div>
-                <p class="tl-summary pii">{{ item.log.summary }}</p>
-                {% if item.log.detail %}
-                <details class="tl-more"><summary>내용 보기</summary><p class="log-body pii">{{ item.log.detail }}</p>
-                  <p class="form-hint">{{ item.log.main_category or '상담' }} / {{ item.log.sub_category or '개인상담' }} · {{ item.log.media_type or '면담' }}{% if item.log.duration_minutes %} · {{ item.log.duration_minutes }}분{% endif %}
+                <h4 class="lc-summary pii">{{ item.log.summary }}</h4>
+                {% if item.log.detail %}<p class="log-body pii">{{ item.log.detail }}</p>{% endif %}
+                {% if item.log.action_plan %}<p class="lc-plan pii"><b>실천 계획</b> {{ item.log.action_plan }}</p>{% endif %}
+                <p class="lc-foot">{{ item.log.main_category or '상담' }} / {{ item.log.sub_category or '개인상담' }}
+                  {% if item.files %} · 첨부 {% for f in item.files %}<a href="{{ url_for('uploaded_file', filename=f.file_path) }}">{{ f.original_name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}
                   · <a href="{{ url_for('log_confirmation', log_id=item.log.id) }}" target="_blank">상담 확인증</a></p>
-                </details>
-                {% endif %}
-                {% if item.log.action_plan %}<p class="tl-plan pii">실천 계획 · {{ item.log.action_plan }}</p>{% endif %}
-                {% if item.files %}<p class="form-hint">첨부: {% for f in item.files %}<a href="{{ url_for('uploaded_file', filename=f.file_path) }}">{{ f.original_name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
               </li>
               {% endfor %}
             </ol>
             {% else %}
-            <p class="empty-state">아직 상담 기록이 없습니다. <a href="{{ url_for('new_log', student_id=student.id) }}">이 학생 기록 쓰기</a>로 첫 기록을 남겨 보세요.</p>
+            <p class="empty-state">아직 상담 기록이 없습니다. 위 칸에 한 줄만 적어도 첫 기록이 됩니다.</p>
             {% endfor %}
           </div>
-          <aside class="card glance" aria-labelledby="glance-title">
-            <h3 id="glance-title">한눈에</h3>
-            <dl>
-              <dt>주된 주제</dt><dd>{{ top_types | join(' · ') if top_types else '-' }}</dd>
-              <dt>다음 상담</dt><dd class="num">{% if next_schedule %}{{ next_schedule.schedule_date[5:] | replace('-', '/') }} {{ next_schedule.schedule_time or '' }}{% else %}없음{% endif %}</dd>
-              <dt>담임</dt><dd class="pii">{{ student.homeroom_teacher or '-' }}</dd>
-              <dt>결석</dt><dd>{% set active_abs = absences | selectattr('is_active') | list %}{{ '진행 중' if active_abs else '없음' }}</dd>
-            </dl>
-            {% if student.note %}<p class="form-hint pii">비고: {{ student.note }}</p>{% endif %}
+          <aside class="feed-side">
+            <section class="card glance" aria-labelledby="glance-title">
+              <h3 id="glance-title">한눈에</h3>
+              <dl>
+                <dt>주된 주제</dt><dd>{{ top_types | join(' · ') if top_types else '-' }}</dd>
+                <dt>다음 상담</dt><dd class="num">{% if next_schedule %}{{ next_schedule.schedule_date[5:] | replace('-', '/') }} {{ next_schedule.schedule_time or '' }}{% else %}없음{% endif %}</dd>
+                <dt>담임</dt><dd class="pii">{{ student.homeroom_teacher or '-' }}</dd>
+                <dt>결석</dt><dd>{% set active_abs = absences | selectattr('is_active') | list %}{{ '진행 중' if active_abs else '없음' }}</dd>
+              </dl>
+              {% if student.note %}<p class="form-hint pii">비고: {{ student.note }}</p>{% endif %}
+            </section>
+            <section class="card glance" aria-labelledby="concept-title">
+              <h3 id="concept-title">사례개념화 초안</h3>
+              {% if case_concept %}
+              <p class="concept-excerpt pii">{{ case_concept.content[:140] }}{% if case_concept.content | length > 140 %}…{% endif %}</p>
+              <p class="form-hint">마지막 저장 {{ case_concept.updated_at[:10] }}</p>
+              {% else %}
+              <p class="form-hint">기록이 쌓이면 AI로 초안을 만들 수 있어요.</p>
+              {% endif %}
+              <a class="side-more-link" href="#ai">{{ '열어 보기' if case_concept else '초안 만들기' }} →</a>
+            </section>
           </aside>
         </div>
       </section>

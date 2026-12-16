@@ -1867,6 +1867,10 @@ def create_app() -> Flask:
                 prefill_slot = "직접입력"
                 prefill_custom_slot = req_time
 
+        student_param = request.args.get("student_id", "").strip()
+        if student_param.isdigit() and not prefill_request:
+            prefill_student_id = student_param
+
         slot_param = request.args.get("slot", "").strip()
         if slot_param and not prefill_request:
             if slot_param in schedule_slots:
@@ -3345,6 +3349,10 @@ def create_app() -> Flask:
             if not months or months[-1]["key"] != key:
                 label = f"{int(key[:4])}년 {int(key[5:7])}월" if len(key) == 7 and key[:4].isdigit() and key[5:7].isdigit() else "날짜 없음"
                 months.append({"key": key, "label": label, "entries": []})
+            try:
+                item["weekday"] = "월화수목금토일"[date.fromisoformat(log["date"]).weekday()] + "요일"
+            except (TypeError, ValueError):
+                item["weekday"] = ""
             months[-1]["entries"].append(item)
         top_types = [name for name, _ in sorted(type_counts.items(), key=lambda kv: -kv[1])[:2]]
 
@@ -3362,6 +3370,8 @@ def create_app() -> Flask:
             case_concept=concept_row,
             case_concept_theories=CASE_CONCEPT_THEORIES,
             student_statuses=STUDENT_STATUSES,
+            counsel_types=sort_types_by_use(get_counsel_types()),
+            today_iso=datetime.now().date().isoformat(),
         )
 
     @app.route("/students/<int:student_id>/recent-logs.json")

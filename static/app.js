@@ -478,6 +478,16 @@
       });
       var fromHash = tabs.filter(function (t) { return '#' + t.getAttribute('aria-controls').replace('panel-', '') === location.hash; })[0];
       select(fromHash || tabs[0], false);
+      // 같은 화면 안의 #ai 같은 링크로 탭 바꾸기
+      document.addEventListener('click', function (e) {
+        var a = e.target.closest && e.target.closest('a[href^="#"]');
+        if (!a) return;
+        var hit = tabs.filter(function (t) { return '#' + t.getAttribute('aria-controls').replace('panel-', '') === a.getAttribute('href'); })[0];
+        if (!hit) return;
+        e.preventDefault();
+        select(hit, true);
+        list.scrollIntoView({ block: 'nearest' });
+      });
     });
   }
 

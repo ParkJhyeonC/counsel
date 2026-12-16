@@ -369,7 +369,9 @@
     function apply(on) {
       document.body.classList.toggle('masked', on);
       btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-      btn.textContent = on ? '가림 해제' : '가림 모드';
+      var label = btn.querySelector('.mask-label') || btn;
+      label.textContent = on ? '가림 해제' : '가림 모드';
+      btn.title = on ? '가림 해제' : '이름·내용 가리기';
     }
     apply(sessionStorage.getItem('counselog-masked') === '1');
     btn.addEventListener('click', function () {
@@ -379,20 +381,40 @@
     });
   }
 
-  /* ---------- 휴대폰: 더보기 → 왼쪽 메뉴 ---------- */
-  function initNavDrawer() {
-    var openBtn = document.querySelector('[data-nav-open]');
-    var scrim = document.querySelector('[data-nav-close]');
-    if (!openBtn || !scrim) return;
-    function set(on) {
-      document.body.classList.toggle('nav-open', on);
-      scrim.hidden = !on;
-      openBtn.setAttribute('aria-expanded', on ? 'true' : 'false');
-      if (on) { var first = document.querySelector('#sidebar a'); if (first) first.focus(); }
+  /* ---------- 더보기 메뉴 (위쪽 ⋯ 와 휴대폰 아래 더보기가 같은 메뉴를 연다) ---------- */
+  function initMoreMenu() {
+    var menu = document.getElementById('more-menu');
+    var toggles = document.querySelectorAll('[data-more-toggle]');
+    var scrim = document.querySelector('[data-more-close]');
+    if (!menu || !toggles.length) return;
+    var opener = null;
+    function isOpen() { return !menu.hidden; }
+    function set(on, from) {
+      menu.hidden = !on;
+      document.body.classList.toggle('more-open', on);
+      if (scrim) scrim.hidden = !on;
+      toggles.forEach(function (t) { t.setAttribute('aria-expanded', on ? 'true' : 'false'); });
+      if (on) {
+        opener = from || null;
+        var first = menu.querySelector('a, button');
+        if (first) first.focus();
+      } else if (from !== false && opener) {
+        opener.focus();
+        opener = null;
+      }
     }
-    openBtn.addEventListener('click', function () { set(true); });
-    scrim.addEventListener('click', function () { set(false); });
-    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && document.body.classList.contains('nav-open')) { set(false); openBtn.focus(); } });
+    toggles.forEach(function (t) {
+      t.addEventListener('click', function (e) { e.stopPropagation(); set(!isOpen(), t); });
+    });
+    if (scrim) scrim.addEventListener('click', function () { set(false); });
+    document.addEventListener('click', function (e) {
+      if (!isOpen()) return;
+      if (menu.contains(e.target)) return;
+      set(false, false);
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && isOpen()) { e.preventDefault(); set(false); }
+    });
   }
 
   /* ---------- 탭 (스크립트가 없으면 모든 칸이 차례로 보인다) ---------- */
@@ -638,7 +660,7 @@
     initPrevLogs();
     initTabs();
     initMask();
-    initNavDrawer();
+    initMoreMenu();
     initValidation();
     initFlashes();
     initStudentSearch();

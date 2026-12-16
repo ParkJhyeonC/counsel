@@ -222,10 +222,81 @@ def is_loopback_client(raw_address: str) -> bool:
 
 
 def get_request_client_address() -> str:
-    forwarded_for = request.headers.get("X-Forwarded-For", "").split(",", 1)[0].strip()
-    if forwarded_for:
-        return forwarded_for
+    # X-Forwarded-For는 누구나 위조할 수 있어, 프록시 뒤에서 돌릴 때만(COUNSELOG_TRUST_PROXY=1) 믿습니다.
+    if os.environ.get("COUNSELOG_TRUST_PROXY", "").strip() == "1":
+        forwarded_for = request.headers.get("X-Forwarded-For", "").split(",", 1)[0].strip()
+        if forwarded_for:
+            return forwarded_for
     return (request.remote_addr or "").strip()
+
+
+def load_or_create_secret_key() -> str:
+    env_key = os.environ.get("SECRET_KEY", "").strip()
+    if env_key:
+        return env_key
+    key_path = DATA_DIR / ".secret_key"
+    try:
+        existing = key_path.read_text(encoding="utf-8").strip()
+        if existing:
+            return existing
+    except OSError:
+        pass
+    key = secrets.token_hex(32)
+    key_path.parent.mkdir(parents=True, exist_ok=True)
+    key_path.write_text(key, encoding="utf-8")
+    try:
+        os.chmod(key_path, 0o600)
+    except OSError:
+        pass
+    return key
+
+
+LOGIN_FAILURES: dict[str, list[float]] = {}
+LOGIN_FAILURE_LIMIT = 5
+LOGIN_FAILURE_WINDOW_SECONDS = 300
+LOGIN_LOCKOUT_SECONDS = 60
+LOGIN_FAILURES_LOCK = threading.Lock()
+
+
+def login_attempt_key(scope: str) -> str:
+    return f"{scope}:{get_request_client_address()}"
+
+
+def login_blocked_seconds(scope: str) -> int:
+    now = datetime.now().timestamp()
+    with LOGIN_FAILURES_LOCK:
+        recent = [t for t in LOGIN_FAILURES.get(login_attempt_key(scope), []) if now - t < LOGIN_FAILURE_WINDOW_SECONDS]
+        LOGIN_FAILURES[login_attempt_key(scope)] = recent
+        if len(recent) >= LOGIN_FAILURE_LIMIT:
+            return max(1, int(LOGIN_LOCKOUT_SECONDS - (now - recent[-1])))
+    return 0
+
+
+def record_login_failure(scope: str) -> None:
+    with LOGIN_FAILURES_LOCK:
+        LOGIN_FAILURES.setdefault(login_attempt_key(scope), []).append(datetime.now().timestamp())
+
+
+def clear_login_failures(scope: str) -> None:
+    with LOGIN_FAILURES_LOCK:
+        LOGIN_FAILURES.pop(login_attempt_key(scope), None)
+
+
+CSRF_FORM_RE = re.compile(r"(<form\b[^>]*\bmethod\s*=\s*[\"']?post[\"']?[^>]*>)", re.IGNORECASE)
+
+
+def get_csrf_token() -> str:
+    token = session.get("_csrf_token")
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session["_csrf_token"] = token
+    return token
+
+
+def is_valid_csrf_request() -> bool:
+    expected = session.get("_csrf_token", "")
+    supplied = request.form.get("_csrf", "") or request.headers.get("X-CSRF-Token", "")
+    return bool(expected) and bool(supplied) and hmac.compare_digest(str(expected), str(supplied))
 
 
 def is_remote_client_request() -> bool:
@@ -240,15 +311,23 @@ def create_app() -> Flask:
         template_folder=str(TEMPLATE_DIR),
         static_folder=str(STATIC_DIR),
     )
-    app.secret_key = os.environ.get("SECRET_KEY", "dev-secret-key")
-
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    app.secret_key = load_or_create_secret_key()
+    app.config["SESSION_COOKIE_HTTPONLY"] = True
+    app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+    app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
+    app.jinja_env.globals["csrf_token"] = get_csrf_token
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     init_db()
 
     @app.before_request
-    def before_request() -> None:
+    def before_request() -> Any:
+        if request.method == "POST" and not app.config.get("CSRF_DISABLED") and not is_valid_csrf_request():
+            if request.is_json or request.headers.get("X-CSRF-Token") is not None:
+                return jsonify({"ok": False, "error": "보안 토큰이 만료되었습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요."}), 400
+            flash("보안 토큰이 만료되었습니다. 다시 시도해 주세요.")
+            return redirect(request.referrer or url_for("index"))
         g.db = get_db()
         security_configured = is_security_configured()
         g.security_configured = security_configured
@@ -294,6 +373,21 @@ def create_app() -> Flask:
 
         if security_configured and session.get("is_unlocked", False):
             maybe_run_google_form_pull_auto()
+
+    @app.after_request
+    def add_security_headers(response: Any) -> Any:
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
+        if response.mimetype == "text/html" and not response.direct_passthrough:
+            body = response.get_data(as_text=True)
+            if "<form" in body.lower():
+                token = get_csrf_token()
+                hidden = f'<input type="hidden" name="_csrf" value="{token}">'
+                new_body = CSRF_FORM_RE.sub(lambda m: m.group(1) + hidden, body)
+                if new_body != body:
+                    response.set_data(new_body)
+        return response
 
     @app.teardown_request
     def teardown_request(exception: Exception | None) -> None:
@@ -679,6 +773,10 @@ def create_app() -> Flask:
         if is_security_configured():
             return redirect(url_for("index"))
 
+        if is_remote_client_request():
+            # 최초 암호는 서버 PC에서만 정할 수 있게 합니다. 같은 망의 다른 PC가 먼저 암호를 정해 버리는 것을 막습니다.
+            return render_template("security_setup.html", remote_blocked=True), 403
+
         if request.method == "POST":
             password = request.form.get("password", "")
             password_confirm = request.form.get("password_confirm", "")
@@ -715,11 +813,17 @@ def create_app() -> Flask:
         if not is_security_configured():
             return redirect(url_for("security_setup"))
 
+        wait = login_blocked_seconds("unlock")
+        if wait:
+            flash(f"암호를 여러 번 틀렸습니다. {wait}초 뒤에 다시 시도해 주세요.")
+            return redirect(url_for("unlock_screen"))
         password = request.form.get("password", "")
         stored_hash = get_app_setting("screen_lock_password_hash", "")
         if not stored_hash or not check_password_hash(stored_hash, password):
+            record_login_failure("unlock")
             flash("암호가 올바르지 않습니다.")
             return redirect(url_for("unlock_screen"))
+        clear_login_failures("unlock")
 
         session["is_unlocked"] = True
         session["last_activity"] = int(datetime.now().timestamp())
@@ -742,6 +846,11 @@ def create_app() -> Flask:
     def password_reset() -> str:
         if not is_security_configured():
             return redirect(url_for("security_setup"))
+
+        if is_remote_client_request():
+            # 전화번호만 알면 암호를 바꿀 수 있으므로, 재설정은 서버 PC에서만 허용합니다.
+            flash("암호 재설정은 카운슬로그가 설치된 서버 PC에서만 할 수 있습니다.")
+            return redirect(url_for("unlock_screen"))
 
         if request.method == "POST":
             reset_phone = normalize_phone(request.form.get("reset_phone", ""))
@@ -772,10 +881,15 @@ def create_app() -> Flask:
         if request.method == "POST":
             teacher_name = request.form.get("teacher_name", "").strip()
             password = request.form.get("password", "")
+            wait = login_blocked_seconds("homeroom")
+            if wait:
+                flash(f"로그인을 여러 번 실패했습니다. {wait}초 뒤에 다시 시도해 주세요.")
+                return redirect(url_for("homeroom_login"))
             account = get_homeroom_account_by_name(teacher_name)
 
             if account is None:
                 if password != HOMEROOM_INITIAL_PASSWORD:
+                    record_login_failure("homeroom")
                     flash("담임교사 이름 또는 비밀번호가 올바르지 않습니다.")
                     return redirect(url_for("homeroom_login"))
                 if not has_homeroom_students(teacher_name):
@@ -793,8 +907,11 @@ def create_app() -> Flask:
 
             stored_hash = account["password_hash"] if account else ""
             if not stored_hash or not check_password_hash(stored_hash, password):
+                record_login_failure("homeroom")
                 flash("담임교사 이름 또는 비밀번호가 올바르지 않습니다.")
                 return redirect(url_for("homeroom_login"))
+            clear_login_failures("homeroom")
+            session.clear()
 
             session["homeroom_teacher_name"] = teacher_name
             session["homeroom_authenticated"] = True
@@ -836,6 +953,8 @@ def create_app() -> Flask:
                 flash("현재 비밀번호가 올바르지 않습니다.")
             elif len(new_password) < 4:
                 flash("새 비밀번호는 4자리 이상이어야 합니다.")
+            elif new_password == HOMEROOM_INITIAL_PASSWORD:
+                flash("초기 비밀번호와 다른 비밀번호를 정해 주세요.")
             elif new_password != new_password_confirm:
                 flash("새 비밀번호 확인이 일치하지 않습니다.")
             else:
@@ -4351,5 +4470,6 @@ if __name__ == "__main__":
         threading.Timer(1.2, lambda: webbrowser.open(start_url)).start()
 
     is_frozen = bool(getattr(sys, "frozen", False))
-    debug_mode = os.environ.get("FLASK_DEBUG", "0" if is_frozen else "1").strip() == "1"
+    # 디버거가 켜진 채 0.0.0.0으로 열리면 같은 망의 누구나 서버에서 코드를 실행할 수 있어 기본값은 꺼둡니다.
+    debug_mode = os.environ.get("FLASK_DEBUG", "0").strip() == "1"
     app.run(host=get_server_host(), port=get_server_port(), debug=debug_mode, use_reloader=(debug_mode and not is_frozen))

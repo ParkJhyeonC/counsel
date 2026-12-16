@@ -18,7 +18,10 @@
     {% endwith %}
 
     <section class="card">
-      <h2>처음 실행: 보안 잠금 설정</h2>
+      <h1>처음 실행: 보안 잠금 설정</h1>
+      {% if remote_blocked %}
+      <p>처음 암호는 카운슬로그가 설치된 서버 PC에서만 정할 수 있습니다. 서버 PC의 브라우저에서 이 주소를 열어 설정을 마친 뒤 다시 접속해 주세요.</p>
+      {% else %}
       <p class="muted">처음 한 번 암호와 히든 넘버(전화번호)를 설정해 주세요. 30분 이상 활동이 없으면 자동 잠금됩니다.</p>
       <form method="post" class="grid-form">
         <label class="full">암호
@@ -32,6 +35,7 @@
         </label>
         <button class="btn" type="submit">설정 완료</button>
       </form>
+      {% endif %}
     </section>
   </main>
 </body>

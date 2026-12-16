@@ -3,7 +3,7 @@ VENV ?= .venv
 PIP := $(VENV)/bin/pip
 PY := $(VENV)/bin/python
 
-.PHONY: setup run init clean
+.PHONY: setup run init test clean
 
 setup:
 	$(PYTHON) -m venv $(VENV)
@@ -15,6 +15,10 @@ init:
 
 run: init
 	$(PY) app.py
+
+test:
+	$(PIP) install -q pytest
+	$(PY) -m pytest -q tests
 
 clean:
 	rm -rf $(VENV) __pycache__ .pytest_cache

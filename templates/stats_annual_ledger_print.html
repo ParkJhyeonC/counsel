@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
   <meta charset="UTF-8">
-  <title>{{ title }} 개인상담 운영대장</title>
+  <title>{{ selected_year }}년 개인상담 운영대장</title>
   <style>
     body { font-family: 'Noto Sans KR', Arial, sans-serif; margin: 16px; color:#111; }
     h1 { text-align:center; font-size: 30px; margin: 8px 0 14px; }
@@ -21,6 +21,7 @@
       body { margin: 0; }
     }
   </style>
+  <link rel="icon" href="{{ url_for('favicon') }}">
 </head>
 <body>
   <div class="toolbar">
@@ -28,8 +29,8 @@
     <a href="{{ url_for('stats', year=selected_year) }}">통계로 돌아가기</a>
   </div>
 
-  <h1>{{ title }} 개인상담 운영대장</h1>
-  <div class="meta">기간: {{ period }} · 총 {{ rows|length }}건 · 출력시각: {{ printed_at }}</div>
+  <h1>{{ selected_year }}년 개인상담 운영대장</h1>
+  <div class="meta">출력시각: {{ printed_at }}</div>
 
   <table>
     <thead>

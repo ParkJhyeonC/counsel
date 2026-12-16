@@ -1,55 +1,48 @@
-@echo off
+﻿@echo off
 setlocal EnableExtensions
+chcp 65001 >nul
 
 set "SCRIPT_DIR=%~dp0"
 cd /d "%SCRIPT_DIR%.." || goto :error_root
 set "ROOT_DIR=%CD%"
 set "VENV_DIR=%ROOT_DIR%\.venv"
-set "STAMP=%VENV_DIR%\requirements.installed"
+
+echo [INFO] Project root: %ROOT_DIR%
 
 if not exist "%ROOT_DIR%\app.py" goto :error_layout
 if not exist "%ROOT_DIR%\templates\index.html" goto :error_layout
 if not exist "%ROOT_DIR%\static\style.css" goto :error_layout
 
-if exist "%VENV_DIR%\Scripts\python.exe" goto :venv_ready
-
 where py >nul 2>nul
-if not errorlevel 1 (
+if %errorlevel%==0 (
   set "PY_CMD=py -3"
-  goto :make_venv
-)
-where python >nul 2>nul
-if not errorlevel 1 (
-  set "PY_CMD=python"
-  goto :make_venv
-)
-echo [ERROR] Python not found. Run scripts\first_run_windows.bat first.
-goto :error
-
-:make_venv
-echo [INFO] First run: creating virtual environment...
-%PY_CMD% -m venv "%VENV_DIR%" || goto :error
-
-:venv_ready
-rem Install packages only when requirements.txt changed (fast start, works offline)
-fc /b "%ROOT_DIR%\requirements.txt" "%STAMP%" >nul 2>nul
-if errorlevel 1 (
-  echo [INFO] Installing packages...
-  "%VENV_DIR%\Scripts\python.exe" -m pip install --disable-pip-version-check -q -r "%ROOT_DIR%\requirements.txt"
-  if errorlevel 1 (
-    rem Offline etc.: start anyway if the core packages are already there
-    "%VENV_DIR%\Scripts\python.exe" -c "import flask, openpyxl" >nul 2>nul || goto :error
-    echo [WARN] Package install failed - no internet? Starting with installed packages; will retry next time.
+) else (
+  where python >nul 2>nul
+  if %errorlevel%==0 (
+    set "PY_CMD=python"
   ) else (
-    copy /y "%ROOT_DIR%\requirements.txt" "%STAMP%" >nul
+    echo [ERROR] Python not found. Install Python 3.10+.
+    goto :error
   )
 )
 
-echo [INFO] Starting... the browser will open automatically.
-echo [INFO] Keep this window open while using the app. Close it to quit.
-"%VENV_DIR%\Scripts\python.exe" "%ROOT_DIR%\app.py"
-if errorlevel 1 goto :error
-exit /b 0
+if not exist "%VENV_DIR%\Scripts\python.exe" (
+  echo [INFO] Creating venv...
+  %PY_CMD% -m venv "%VENV_DIR%" || goto :error
+)
+
+call "%VENV_DIR%\Scripts\activate.bat" || goto :error
+python -m pip install --upgrade pip || goto :error
+python -m pip install -r requirements.txt || goto :error
+python -c "from app import init_db; init_db(); print('[INFO] DB initialization OK')" || goto :error
+for /f "usebackq delims=" %%I in (`python -c "from app import get_launch_url; print(get_launch_url())"`) do set "START_URL=%%I"
+if not defined START_URL set "START_URL=http://localhost:5000"
+
+echo [INFO] Starting app: %START_URL%
+start "" "%START_URL%"
+python app.py
+echo [INFO] 전문상담교사 박재현 제공
+exit /b %errorlevel%
 
 :error_root
 echo [ERROR] Cannot access project root from scripts folder.
@@ -64,6 +57,7 @@ goto :error
 
 :error
 echo.
+echo [INFO] 전문상담교사 박재현 제공
 echo [HINT] Press any key to close this window...
 pause >nul
 exit /b 1

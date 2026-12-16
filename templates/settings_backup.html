@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 {% block content %}
 <section class="card">
-  <h1 class="page-title">백업 암호화 설정</h1>
+  <h1 class="page-title">백업</h1>
+  <h2>백업 암호</h2>
   <p class="muted">백업 파일 해독을 어렵게 하려면 암호를 설정하세요. 설정 후 생성되는 백업은 <code>.zip.enc</code> 형식으로 저장됩니다.</p>
 
   <div class="button-row mt-2 mb-1">
@@ -27,5 +28,32 @@
   </form>
 
   <p class="muted mt-3">주의: 설정 탭에 저장한 암호는 로컬 DB(app_settings)에 저장됩니다. 더 강한 보안이 필요하면 OS 환경변수 <code>COUNSELOG_BACKUP_PASSPHRASE</code>를 사용하세요.</p>
+</section>
+
+<section class="card" aria-labelledby="backup-now-title">
+  <h2 id="backup-now-title">백업 만들기·되돌리기</h2>
+  <p class="muted">앱을 켤 때 하루 한 번 자동으로 백업합니다. 큰 작업 전에는 지금 백업을 한 번 더 만들어 두세요.</p>
+  <form method="post" action="{{ url_for('create_backup') }}" data-busy>
+    <button class="btn" type="submit">지금 백업 만들기</button>
+  </form>
+  <form class="grid-form mt-4" method="post" action="{{ url_for('restore_backup') }}" enctype="multipart/form-data" data-busy>
+    <label>백업 파일 (.zip / .zip.enc)
+      <input type="file" name="backup_file" accept=".zip,.enc,.zip.enc" required>
+    </label>
+    <label>백업 암호 (.enc 파일일 때)
+      <input type="password" name="backup_passphrase" placeholder="비워 두면 설정된 암호 사용" autocomplete="off">
+    </label>
+    <div class="full"><button class="btn btn-secondary" type="submit" onclick="return confirm('지금 데이터가 백업 파일 내용으로 바뀝니다. 바꾸기 직전 상태는 따로 백업해 둡니다. 계속할까요?');">이 백업으로 되돌리기</button></div>
+  </form>
+  <table class="mt-4">
+    <thead><tr><th scope="col">파일</th><th scope="col">받기</th></tr></thead>
+    <tbody>
+      {% for backup in backup_files %}
+      <tr><td>{{ backup.name }}</td><td><a href="{{ url_for('download_backup', filename=backup.name) }}">다운로드</a></td></tr>
+      {% else %}
+      <tr><td colspan="2" class="empty-state">아직 백업이 없습니다. <b>지금 백업 만들기</b>를 한 번 눌러 두세요.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
 </section>
 {% endblock %}

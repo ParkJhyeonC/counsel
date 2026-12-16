@@ -301,12 +301,204 @@
     });
   }
 
+  /* ---------- 새 틀: 어디서든 학생 찾기 (Ctrl+K) ---------- */
+  function initGlobalSearch() {
+    var box = document.querySelector('[data-global-search]');
+    if (!box) return;
+    var input = box.querySelector('input');
+    var list = box.querySelector('ul');
+    var students = null, loading = null, items = [], active = -1;
+    function load() {
+      if (students) return Promise.resolve(students);
+      if (!loading) {
+        loading = fetch(box.dataset.url, { credentials: 'same-origin' })
+          .then(function (r) { return r.ok ? r.json() : []; })
+          .then(function (d) { students = d; return d; })
+          .catch(function () { students = []; return students; });
+      }
+      return loading;
+    }
+    function close() { list.hidden = true; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); active = -1; }
+    function go(s) { window.location.href = box.dataset.detail.replace(/0$/, String(s.id)); }
+    function setActive(i) {
+      active = i;
+      Array.prototype.forEach.call(list.children, function (li, n) { li.setAttribute('aria-selected', n === i ? 'true' : 'false'); });
+      if (i >= 0 && list.children[i]) { input.setAttribute('aria-activedescendant', list.children[i].id); list.children[i].scrollIntoView({ block: 'nearest' }); }
+    }
+    function render() {
+      var q = input.value.trim();
+      if (!q) { close(); return; }
+      load().then(function (all) {
+        items = all.filter(function (s) { return matches(s.name + ' ' + s.no + ' ' + s.klass, q) || matches(s.name, q); }).slice(0, 12);
+        list.innerHTML = '';
+        if (!items.length) {
+          var li = document.createElement('li'); li.className = 'empty'; li.textContent = '찾는 학생이 없습니다';
+          list.appendChild(li);
+        }
+        items.forEach(function (s, n) {
+          var li = document.createElement('li');
+          li.id = 'gs-opt-' + n; li.setAttribute('role', 'option');
+          var b = document.createElement('strong'); b.textContent = s.name;
+          var m = document.createElement('span'); m.textContent = [s.klass, s.no].filter(Boolean).join(' · ');
+          li.appendChild(b); li.appendChild(m);
+          li.addEventListener('mousedown', function (e) { e.preventDefault(); go(s); });
+          list.appendChild(li);
+        });
+        list.hidden = false; input.setAttribute('aria-expanded', 'true');
+        setActive(items.length ? 0 : -1);
+      });
+    }
+    input.addEventListener('focus', load);
+    input.addEventListener('input', render);
+    input.addEventListener('blur', function () { setTimeout(close, 100); });
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowDown' && items.length) { e.preventDefault(); setActive((active + 1) % items.length); }
+      else if (e.key === 'ArrowUp' && items.length) { e.preventDefault(); setActive((active - 1 + items.length) % items.length); }
+      else if (e.key === 'Enter' && active >= 0 && items[active]) { e.preventDefault(); go(items[active]); }
+      else if (e.key === 'Escape') { input.value = ''; close(); }
+    });
+    document.addEventListener('keydown', function (e) {
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); input.focus(); input.select(); }
+    });
+  }
+
+  /* ---------- 가림 모드: 누가 들어오면 이름·내용 흐리게 ---------- */
+  function initMask() {
+    var btn = document.querySelector('[data-mask-toggle]');
+    if (!btn) return;
+    function apply(on) {
+      document.body.classList.toggle('masked', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      btn.textContent = on ? '가림 해제' : '가림 모드';
+    }
+    apply(sessionStorage.getItem('counselog-masked') === '1');
+    btn.addEventListener('click', function () {
+      var on = !document.body.classList.contains('masked');
+      sessionStorage.setItem('counselog-masked', on ? '1' : '0');
+      apply(on);
+    });
+  }
+
+  /* ---------- 휴대폰: 더보기 → 왼쪽 메뉴 ---------- */
+  function initNavDrawer() {
+    var openBtn = document.querySelector('[data-nav-open]');
+    var scrim = document.querySelector('[data-nav-close]');
+    if (!openBtn || !scrim) return;
+    function set(on) {
+      document.body.classList.toggle('nav-open', on);
+      scrim.hidden = !on;
+      openBtn.setAttribute('aria-expanded', on ? 'true' : 'false');
+      if (on) { var first = document.querySelector('#sidebar a'); if (first) first.focus(); }
+    }
+    openBtn.addEventListener('click', function () { set(true); });
+    scrim.addEventListener('click', function () { set(false); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && document.body.classList.contains('nav-open')) { set(false); openBtn.focus(); } });
+  }
+
+  /* ---------- 탭 (스크립트가 없으면 모든 칸이 차례로 보인다) ---------- */
+  function initTabs() {
+    document.querySelectorAll('[data-tabs]').forEach(function (root) {
+      var list = root.querySelector('[role="tablist"]');
+      var tabs = Array.prototype.slice.call(root.querySelectorAll('[role="tab"]'));
+      if (!list || !tabs.length) return;
+      list.hidden = false;
+      root.classList.add('is-ready');
+      function select(tab, focus) {
+        tabs.forEach(function (t) {
+          var on = t === tab;
+          t.setAttribute('aria-selected', on ? 'true' : 'false');
+          t.tabIndex = on ? 0 : -1;
+          var panel = document.getElementById(t.getAttribute('aria-controls'));
+          if (panel) panel.hidden = !on;
+        });
+        if (focus) tab.focus();
+        if (history.replaceState) history.replaceState(null, '', '#' + tab.getAttribute('aria-controls').replace('panel-', ''));
+      }
+      tabs.forEach(function (t, i) {
+        t.addEventListener('click', function () { select(t, false); });
+        t.addEventListener('keydown', function (e) {
+          var n = null;
+          if (e.key === 'ArrowRight') n = (i + 1) % tabs.length;
+          else if (e.key === 'ArrowLeft') n = (i - 1 + tabs.length) % tabs.length;
+          else if (e.key === 'Home') n = 0;
+          else if (e.key === 'End') n = tabs.length - 1;
+          if (n !== null) { e.preventDefault(); select(tabs[n], true); }
+        });
+      });
+      var fromHash = tabs.filter(function (t) { return '#' + t.getAttribute('aria-controls').replace('panel-', '') === location.hash; })[0];
+      select(fromHash || tabs[0], false);
+    });
+  }
+
+  /* 연락처처럼 잠깐만 보여 줄 것: 열고 나서 정한 시간이 지나면 닫는다 */
+  function initAutoClose() {
+    document.querySelectorAll('details[data-auto-close]').forEach(function (d) {
+      var timer = null;
+      d.addEventListener('toggle', function () {
+        clearTimeout(timer);
+        if (d.open) timer = setTimeout(function () { d.open = false; }, Number(d.dataset.autoClose) * 1000);
+      });
+    });
+    // 접힌 칸 안에 고른 값이 있으면 펼쳐서 보여 준다
+    document.querySelectorAll('details.more-types').forEach(function (d) {
+      if (d.querySelector('input:checked')) d.open = true;
+    });
+  }
+
+  /* ---------- 기록 쓰기: 고른 학생의 지난 기록 ---------- */
+  function initPrevLogs() {
+    var box = document.querySelector('[data-prev-logs]');
+    var select = document.getElementById('student-select');
+    if (!box || !select) return;
+    var body = box.querySelector('[data-prev-body]');
+    function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+    function show(nodes) { body.innerHTML = ''; nodes.forEach(function (n) { body.appendChild(n); }); }
+    var seq = 0;
+    function load() {
+      var id = select.value;
+      if (!id) { show([el('p', 'empty-state', '학생을 고르면 지난 기록이 여기에 나옵니다.')]); return; }
+      var mine = ++seq;
+      var url = box.dataset.url.replace(/\/0\//, '/' + id + '/') + (box.dataset.exclude ? '?exclude=' + box.dataset.exclude : '');
+      fetch(url, { credentials: 'same-origin' }).then(function (r) { return r.json(); }).then(function (d) {
+        if (mine !== seq) return;
+        if (!d.logs.length) { show([el('p', 'empty-state', '이 학생의 첫 기록입니다.')]); return; }
+        var nodes = [];
+        var plan = d.logs.filter(function (l) { return l.plan; })[0];
+        if (plan) {
+          var c = el('div', 'prev-plan');
+          c.appendChild(el('p', 'prev-plan-title', '지난번 실천 계획'));
+          c.appendChild(el('p', 'pii', plan.plan));
+          nodes.push(c);
+        }
+        d.logs.forEach(function (l) {
+          var a = el('a', 'prev-item');
+          a.href = l.url;
+          a.appendChild(el('span', 'prev-meta', l.date + (l.period ? ' ' + l.period : '') + ' · ' + l.type));
+          a.appendChild(el('span', 'pii', l.summary));
+          nodes.push(a);
+        });
+        var more = el('a', 'prev-more', '학생 화면에서 모두 보기 (' + d.total + '건)');
+        more.href = d.detail_url;
+        nodes.push(more);
+        show(nodes);
+      }).catch(function () { if (mine === seq) show([el('p', 'empty-state', '지난 기록을 불러오지 못했습니다.')]); });
+    }
+    select.addEventListener('change', load);
+    load();
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
+    initGlobalSearch();
+    initPrevLogs();
+    initTabs();
+    initMask();
+    initNavDrawer();
     initValidation();
     initFlashes();
     initStudentSearch();
     initDrafts();
     applyServerErrors();
     initForms();
+    initAutoClose();
   });
 })();

@@ -63,7 +63,7 @@ def test_quick_log_from_home(unlocked, app_module):
     conn.commit()
     sid = conn.execute("SELECT id FROM students").fetchone()[0]
     html = unlocked.get("/").get_data(as_text=True)
-    assert "빠른 상담 기록" in html and "홍길동" in html
+    assert "빠른 기록" in html and "홍길동" in html and "오늘 교시표" in html
     resp = unlocked.post("/logs/new", data={
         "student_id": str(sid), "date": "2026-03-05", "type": "진로", "summary": "진로 고민",
         "main_category": "상담", "sub_category": "개인상담", "media_type": "면담", "_csrf": unlocked.csrf,
@@ -83,3 +83,49 @@ def test_log_form_server_errors_keep_input(unlocked):
     import re
     posted = json.loads(html_lib.unescape(re.search(r'data-posted="([^"]*)"', html).group(1)))
     assert posted["detail"] == "적어 둔 내용"  # 입력한 내용이 사라지지 않음
+
+
+def test_new_frame_screens(unlocked, app_module):
+    import sqlite3
+    conn = sqlite3.connect(app_module.DB_PATH)
+    conn.execute("INSERT INTO students(student_no, name, grade, class_no, class_name) VALUES ('10101','홍길동','1','1','1-1')")
+    conn.execute("INSERT INTO students(student_no, name, grade, class_no, class_name) VALUES ('10102','김영희','1','1','1-1')")
+    conn.commit()
+    sid = conn.execute("SELECT id FROM students WHERE name = '홍길동'").fetchone()[0]
+    conn.execute(
+        "INSERT INTO counsel_logs(student_id, date, type, summary, action_plan, created_at) VALUES (?, '2026-03-05', '진로', '진로 고민', '계획표 쓰기', '2026-03-05T10:00:00')",
+        (sid,),
+    )
+    conn.execute(
+        "INSERT INTO counsel_schedules(student_id, schedule_date, schedule_time, title, status, created_at) VALUES (?, '2026-03-04', '3교시', '첫 상담', 'planned', '2026-03-01T00:00:00')",
+        (sid,),
+    )
+    conn.commit()
+
+    # 어디서든 학생 찾기: 재학생만, 가짜 NEIS 학생은 빼고
+    data = unlocked.get("/students/lookup.json").get_json()
+    assert {s["name"] for s in data} == {"홍길동", "김영희"}
+
+    # 기록 쓰기 오른쪽: 지난 기록과 실천 계획
+    recent = unlocked.get(f"/students/{sid}/recent-logs.json").get_json()
+    assert recent["total"] == 1 and recent["logs"][0]["plan"] == "계획표 쓰기"
+    log_id = recent["logs"][0]["id"]
+    assert unlocked.get(f"/students/{sid}/recent-logs.json?exclude={log_id}").get_json()["logs"] == []
+
+    # 학생 화면: 같은 반 명단과 월별 기록
+    html = unlocked.get(f"/students/{sid}").get_data(as_text=True)
+    assert "김영희" in html and "2026년 3월" in html and "계획표 쓰기" in html
+
+    # 학생 목록: 첫 반을 기본으로
+    html = unlocked.get("/students").get_data(as_text=True)
+    assert 'aria-current="page"' in html and "1-1" in html
+
+    # 일정: 주간 교시표에 지난 일정이 '기록 안 됨'으로
+    html = unlocked.get("/schedule?date=2026-03-04").get_data(as_text=True)
+    assert "week-grid" in html and "기록 안 됨" in html and "첫 상담" in html
+    html = unlocked.get("/schedule?date=2026-03-05&slot=2교시").get_data(as_text=True)
+    assert 'value="2교시" selected' in html
+    assert "month-grid" in unlocked.get("/schedule?view=month").get_data(as_text=True)
+
+    # 백업은 설정으로 옮김
+    assert "지금 백업 만들기" in unlocked.get("/settings/backup").get_data(as_text=True)

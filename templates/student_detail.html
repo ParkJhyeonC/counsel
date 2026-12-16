@@ -1,55 +1,101 @@
 {% extends "base.html" %}
 {% block content %}
-<section class="card">
-  <h1 class="page-title">{{ student.name }} ({{ student.student_no }}) 상담 이력</h1>
-  <p>학년/반: {{ student.grade or '-' }}학년 {{ student.class_no or student.class_name or '-' }}반 | 담임: {{ student.homeroom_teacher or '-' }} | 연락처: {{ student.phone or '-' }} | 보호자: {{ student.guardian_phone or '-' }}{% if student.school_year %} | {{ student.school_year }}학년도{% endif %}</p>
-  {% if student.note %}<p>비고: {{ student.note }}</p>{% endif %}
-
-  <div class="button-row mb-3">
-    <a class="btn" href="{{ url_for('new_log', student_id=student.id) }}">이 학생 상담일지 쓰기</a>
-    {% if student.status != '재학' %}<span class="badge">{{ student.status }}</span>{% endif %}
-  </div>
-  <form method="get" action="{{ url_for('student_print', student_id=student.id) }}" class="search-form">
-    <label>시작일 <input type="date" name="date_from"></label>
-    <label>종료일 <input type="date" name="date_to"></label>
-    <button class="btn" type="submit">상담요약 인쇄/PDF</button>
-    <a class="btn btn-secondary" href="{{ url_for('student_record_form', student_id=student.id) }}" target="_blank">개인 상담 기록부 출력</a>
-    <a class="btn btn-secondary" href="{{ url_for('student_voucher_referral', student_id=student.id) }}">바우처사업 의뢰서 작성</a>
-  </form>
-</section>
-
-<h2 class="section-heading">상담 기록 {{ logs | length }}건</h2>
-{% for item in logs %}
-<section class="card log-card">
-  <h3 class="log-title"><span class="log-date">{{ item.log.date }}</span> {{ item.log.summary }} <span class="badge">{{ item.log.type }}</span></h3>
-  {% if item.log.detail %}<p class="log-body">{{ item.log.detail }}</p>{% endif %}
-  {% if item.log.action_plan %}<p><strong>조치/계획:</strong> {{ item.log.action_plan }}</p>{% endif %}
-  <p><strong>대/중분류:</strong> {{ item.log.main_category or '상담' }} / {{ item.log.sub_category or '개인상담' }} | <strong>매체:</strong> {{ item.log.media_type or '면담' }}</p>
-  <p><strong>상담시간(교시):</strong> {{ item.log.counsel_period or '-' }} | <strong>소요시간:</strong> {{ item.log.duration_minutes or '-' }}분</p>
-  {% if item.log.next_date %}<p><strong>다음 상담일:</strong> {{ item.log.next_date }}</p>{% endif %}
-  <div class="button-row">
-    <a class="btn btn-secondary btn-sm" href="{{ url_for('edit_log', log_id=item.log.id) }}">수정</a>
-    <a class="btn btn-secondary btn-sm" href="{{ url_for('log_confirmation', log_id=item.log.id) }}" target="_blank">상담 확인증 출력</a>
-    <form method="post" action="{{ url_for('delete_log', log_id=item.log.id) }}" onsubmit="return confirm('이 상담일지를 삭제할까요?');">
-      <button class="btn btn-danger btn-sm" type="submit">삭제</button>
-    </form>
-  </div>
-  {% if item.files %}
-  <p><strong>첨부:</strong>
-    {% for f in item.files %}
-      <a href="{{ url_for('uploaded_file', filename=f.file_path) }}">{{ f.original_name }}</a>{% if not loop.last %}, {% endif %}
-    {% endfor %}
-  </p>
+<div class="master-detail">
+  {% if roster %}
+  <nav class="roster" aria-label="{{ student.class_name }} 학생">
+    <div class="roster-head">
+      <p class="roster-title">{{ student.class_name }} <span class="muted">{{ roster | length }}명</span></p>
+      <a href="{{ url_for('students', **{'class': student.class_name}) }}">다른 반</a>
+    </div>
+    <ul>
+      {% for r in roster %}
+      <li><a class="roster-row{% if r.id == student.id %} current{% endif %}" href="{{ url_for('student_detail', student_id=r.id) }}"{% if r.id == student.id %} aria-current="page"{% endif %}>
+        <span class="roster-no num">{{ r.student_no[-2:] }}</span>
+        <span class="pii">{{ r.name }}</span>
+        <span class="roster-tags">{% if r.log_count %}<span class="badge">상담 {{ r.log_count }}</span>{% endif %}{% if r.referral_count %}<span class="badge badge-alert">의뢰</span>{% endif %}</span>
+      </a></li>
+      {% endfor %}
+    </ul>
+  </nav>
   {% endif %}
-</section>
-{% else %}
-<section class="card"><p>아직 상담 기록이 없습니다. 위의 <b>이 학생 상담일지 쓰기</b>로 첫 기록을 남겨 보세요.</p></section>
-{% endfor %}
 
-<section class="card ai-concept-card">
+  <div class="detail">
+    <div class="detail-head">
+      <div>
+        <p class="muted m-0 num">{{ student.class_name or '반 미지정' }}{% if student.class_no %} · {{ student.student_no }}{% endif %}{% if student.school_year %} · {{ student.school_year }}학년도{% endif %}</p>
+        <h1 class="page-title pii">{{ student.name }}</h1>
+        <div class="chip-row">
+          <span class="badge">상담 {{ logs | length }}회</span>
+          {% if logs %}<span class="badge">마지막 {{ logs[0].log.date }}</span>{% endif %}
+          {% if referrals %}<span class="badge badge-alert">담임 의뢰 {{ referrals | length }}건</span>{% endif %}
+          {% if student.status != '재학' %}<span class="badge">{{ student.status }}</span>{% endif %}
+        </div>
+      </div>
+      <div class="button-row detail-actions">
+        <details class="contact-reveal" data-auto-close="180">
+          <summary class="btn btn-secondary">연락처 보기</summary>
+          <p class="contact-box pii">학생 {{ student.phone or '없음' }} · 보호자 {{ student.guardian_phone or '없음' }}<br><span class="form-hint">3분 뒤 다시 가려집니다</span></p>
+        </details>
+        <a class="btn" href="{{ url_for('new_log', student_id=student.id) }}">이 학생 기록 쓰기</a>
+      </div>
+    </div>
+
+    <div class="tabs" data-tabs>
+      <div role="tablist" aria-label="학생 정보" class="tablist" hidden>
+        <button role="tab" type="button" id="tab-logs" aria-controls="panel-logs">상담 기록 {{ logs | length }}</button>
+        <button role="tab" type="button" id="tab-ai" aria-controls="panel-ai">사례개념화 (AI)</button>
+        <button role="tab" type="button" id="tab-care" aria-controls="panel-care">결석·의뢰</button>
+        <button role="tab" type="button" id="tab-info" aria-controls="panel-info">기본 정보·출력</button>
+      </div>
+
+      <section role="tabpanel" id="panel-logs" aria-labelledby="tab-logs" class="tabpanel">
+        <h2 class="tab-fallback-title">상담 기록</h2>
+        <div class="logs-layout">
+          <div class="timeline">
+            {% for month in log_months %}
+            <h3 class="timeline-month">{{ month.label }}</h3>
+            <ol>
+              {% for item in month.entries %}
+              <li class="tl-item">
+                <div class="tl-head">
+                  <strong class="num">{{ item.log.date[5:] | replace('-', '/') }}{% if item.log.counsel_period %} {{ item.log.counsel_period }}{% endif %}</strong>
+                  <span class="badge">{{ item.log.type }}</span>
+                  <a class="tl-edit" href="{{ url_for('edit_log', log_id=item.log.id) }}">열기</a>
+                </div>
+                <p class="tl-summary pii">{{ item.log.summary }}</p>
+                {% if item.log.detail %}
+                <details class="tl-more"><summary>내용 보기</summary><p class="log-body pii">{{ item.log.detail }}</p>
+                  <p class="form-hint">{{ item.log.main_category or '상담' }} / {{ item.log.sub_category or '개인상담' }} · {{ item.log.media_type or '면담' }}{% if item.log.duration_minutes %} · {{ item.log.duration_minutes }}분{% endif %}
+                  · <a href="{{ url_for('log_confirmation', log_id=item.log.id) }}" target="_blank">상담 확인증</a></p>
+                </details>
+                {% endif %}
+                {% if item.log.action_plan %}<p class="tl-plan pii">실천 계획 · {{ item.log.action_plan }}</p>{% endif %}
+                {% if item.files %}<p class="form-hint">첨부: {% for f in item.files %}<a href="{{ url_for('uploaded_file', filename=f.file_path) }}">{{ f.original_name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
+              </li>
+              {% endfor %}
+            </ol>
+            {% else %}
+            <p class="empty-state">아직 상담 기록이 없습니다. <a href="{{ url_for('new_log', student_id=student.id) }}">이 학생 기록 쓰기</a>로 첫 기록을 남겨 보세요.</p>
+            {% endfor %}
+          </div>
+          <aside class="card glance" aria-labelledby="glance-title">
+            <h3 id="glance-title">한눈에</h3>
+            <dl>
+              <dt>주된 주제</dt><dd>{{ top_types | join(' · ') if top_types else '-' }}</dd>
+              <dt>다음 상담</dt><dd class="num">{% if next_schedule %}{{ next_schedule.schedule_date[5:] | replace('-', '/') }} {{ next_schedule.schedule_time or '' }}{% else %}없음{% endif %}</dd>
+              <dt>담임</dt><dd class="pii">{{ student.homeroom_teacher or '-' }}</dd>
+              <dt>결석</dt><dd>{% set active_abs = absences | selectattr('is_active') | list %}{{ '진행 중' if active_abs else '없음' }}</dd>
+            </dl>
+            {% if student.note %}<p class="form-hint pii">비고: {{ student.note }}</p>{% endif %}
+          </aside>
+        </div>
+      </section>
+
+      <section role="tabpanel" id="panel-ai" aria-labelledby="tab-ai" class="tabpanel">
+        <h2 class="tab-fallback-title">사례개념화 (AI)</h2>
+        <section class="ai-concept-card">
   <div class="page-intro">
     <div>
-      <h2>AI 사례개념화 보조</h2>
       <p class="muted">학생 누적 상담일지를 바탕으로 초안을 만들고, 검토 후 저장해 계속 관리할 수 있습니다.</p>
     </div>
   </div>
@@ -89,8 +135,37 @@
 </section>
 
 
-<details class="card fold-card" id="edit-student">
-  <summary><h2>학생 기본정보 수정</h2> <span class="muted">학번·이름·학년·반·상태·연락처</span></summary>
+      </section>
+
+      <section role="tabpanel" id="panel-care" aria-labelledby="tab-care" class="tabpanel">
+        <h2 class="tab-fallback-title">결석·의뢰</h2>
+        <h3>담임 의뢰</h3>
+        {% if referrals %}
+        <ul class="plain-list">
+          {% for r in referrals %}<li><span class="num">{{ r.created_at[:10] }}</span> · <span class="pii">{{ r.teacher_name }}</span> 선생님 — <span class="pii">{{ (r.request_reason or '사유 없음')[:80] }}</span></li>{% endfor %}
+        </ul>
+        {% else %}<p class="empty-state">받은 담임 의뢰가 없습니다.</p>{% endif %}
+        <h3>미인정결석</h3>
+        {% if absences %}
+        <ul class="plain-list">
+          {% for a in absences %}<li><span class="num">{{ a.start_date }}</span>부터 · {{ '진행 중' if a.is_active else ('복귀 ' ~ (a.return_date or '')) }} · 가정방문 {{ '함' if a.home_visit_done else '안 함' }}</li>{% endfor %}
+        </ul>
+        {% else %}<p class="empty-state">미인정결석 기록이 없습니다.</p>{% endif %}
+        <p><a href="{{ url_for('absence_tracker') }}">미인정결석 관리</a> · <a href="{{ url_for('student_voucher_referral', student_id=student.id) }}">바우처사업 의뢰서 쓰기</a></p>
+      </section>
+
+      <section role="tabpanel" id="panel-info" aria-labelledby="tab-info" class="tabpanel">
+        <h2 class="tab-fallback-title">기본 정보·출력</h2>
+        <h3>출력</h3>
+        <form method="get" action="{{ url_for('student_print', student_id=student.id) }}" class="search-form">
+          <label>시작일 <input type="date" name="date_from"></label>
+          <label>종료일 <input type="date" name="date_to"></label>
+          <button class="btn btn-secondary" type="submit">상담 요약 인쇄/PDF</button>
+          <a class="btn btn-secondary" href="{{ url_for('student_record_form', student_id=student.id) }}" target="_blank">개인 상담 기록부</a>
+        </form>
+        <h3>기본 정보</h3>
+        <details class="fold-card" id="edit-student">
+  <summary><h4 class="m-0">학생 기본정보 수정</h4> <span class="muted">학번·이름·학년·반·상태·연락처</span></summary>
   <form method="post" action="{{ url_for('update_student', student_id=student.id) }}" class="grid-form">
     <label>학번
       <input name="student_no" value="{{ student.student_no }}" required>
@@ -124,6 +199,11 @@
     <button class="btn" type="submit">기본정보 저장</button>
   </form>
 </details>
+
+      </section>
+    </div>
+  </div>
+</div>
 
 <script>
   const generateBtn = document.getElementById('generate-ai-case');

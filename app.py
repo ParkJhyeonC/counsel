@@ -413,9 +413,15 @@ def create_app() -> Flask:
         vacation_dday_text = get_vacation_dday_text(datetime.now().date())
         unread_notification_count = 0
         recent_notifications: list[sqlite3.Row] = []
+        active_absence_badge = 0
         if is_security_configured() and session.get("is_unlocked", False):
             unread_notification_count = get_unread_notification_count()
             recent_notifications = get_recent_notifications(5)
+            try:
+                row = query_db("SELECT COUNT(*) AS cnt FROM unexcused_absences WHERE is_active = 1", one=True)
+                active_absence_badge = int(row["cnt"] or 0)
+            except sqlite3.Error:
+                active_absence_badge = 0
 
         logo_candidates = ("logo.png", "logo.svg", "logo.webp", "logo.jpg", "logo.jpeg")
         header_logo_filename = next((name for name in logo_candidates if (STATIC_DIR / name).exists()), "")
@@ -428,132 +434,150 @@ def create_app() -> Flask:
             "unread_notification_count": unread_notification_count,
             "recent_notifications": recent_notifications,
             "header_logo_filename": header_logo_filename,
+            "active_absence_badge": active_absence_badge,
         }
+
+    @app.route("/students/lookup.json")
+    def students_lookup():
+        rows = query_db(
+            """
+            SELECT id, student_no, name, grade, class_no, class_name
+            FROM students
+            WHERE (status IS NULL OR status = '재학') AND student_no != 'NEIS_IMPORT'
+            ORDER BY grade, class_no, name
+            """
+        )
+        payload = [
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "no": r["student_no"] or "",
+                "klass": r["class_name"] or (f"{r['grade']}-{r['class_no']}" if r["grade"] and r["class_no"] else ""),
+            }
+            for r in rows
+        ]
+        resp = jsonify(payload)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @app.route("/")
     def index() -> str:
+        today = datetime.now().date()
+        today_text = today.isoformat()
         students = query_db(
-            "SELECT id, student_no, name, class_name FROM students WHERE (status IS NULL OR status = '재학') ORDER BY class_name, name"
+            "SELECT id, student_no, name, class_name FROM students WHERE (status IS NULL OR status = '재학') AND student_no != 'NEIS_IMPORT' ORDER BY class_name, name"
         )
-        students_count = query_db("SELECT COUNT(*) AS count FROM students WHERE (status IS NULL OR status = '재학')", one=True)["count"]
-        logs_count = query_db("SELECT COUNT(*) AS count FROM counsel_logs", one=True)["count"]
         latest_logs = query_db(
             """
-            SELECT l.id, l.date, l.type, s.name AS student_name, l.summary
+            SELECT l.id, l.date, l.type, l.counsel_period, s.name AS student_name,
+                   COALESCE(l.class_name_at, s.class_name) AS class_name, l.summary
             FROM counsel_logs l
             JOIN students s ON s.id = l.student_id
             ORDER BY l.date DESC, l.created_at DESC
             LIMIT 5
             """
         )
-        upcoming_schedules = query_db(
+
+        # 오늘 교시표: 설정한 교시마다 오늘 일정을 놓고, 교시에 없는 시간은 맨 아래에 모은다.
+        slots = get_schedule_slots()
+        today_rows = query_db(
             """
-            SELECT c.id, c.schedule_date, c.schedule_time, c.title, c.status, s.name AS student_name
+            SELECT c.id, c.schedule_time, c.title, c.status, c.student_id,
+                   s.name AS student_name, s.class_name
             FROM counsel_schedules c
             LEFT JOIN students s ON s.id = c.student_id
-            WHERE c.status = 'planned' AND c.schedule_date >= ?
-            ORDER BY c.schedule_date ASC, c.schedule_time ASC, c.id ASC
-            LIMIT 7
+            WHERE c.schedule_date = ?
+            ORDER BY c.schedule_time ASC, c.id ASC
             """,
-            (datetime.now().date().isoformat(),),
+            (today_text,),
         )
-        upcoming_count = query_db(
-            "SELECT COUNT(*) AS cnt FROM counsel_schedules WHERE status = 'planned' AND schedule_date >= ?",
-            (datetime.now().date().isoformat(),),
-            one=True,
-        )["cnt"]
-        # 날짜가 지났는데 완료 처리되지 않은 일정: 기록을 쓰거나 정리해야 할 일
+        by_slot: dict[str, list[Any]] = {slot: [] for slot in slots}
+        other_rows: list[Any] = []
+        for row in today_rows:
+            key = (row["schedule_time"] or "").strip()
+            if key in by_slot:
+                by_slot[key].append(row)
+            else:
+                other_rows.append(row)
+        next_id = next((r["id"] for slot in slots for r in by_slot[slot] if r["status"] == "planned"), None)
+        if next_id is None:
+            next_id = next((r["id"] for r in other_rows if r["status"] == "planned"), None)
+        timetable = [{"label": slot, "rows": by_slot[slot]} for slot in slots]
+        if other_rows:
+            timetable.append({"label": "그 밖", "rows": other_rows})
+
         overdue_schedules = query_db(
             """
-            SELECT c.id, c.schedule_date, c.schedule_time, c.title, s.name AS student_name, c.student_id
+            SELECT c.id, c.schedule_date, c.schedule_time, c.title, s.name AS student_name,
+                   s.class_name, c.student_id
             FROM counsel_schedules c
             LEFT JOIN students s ON s.id = c.student_id
             WHERE c.status = 'planned' AND c.schedule_date < ?
             ORDER BY c.schedule_date DESC, c.id DESC
             LIMIT 8
             """,
-            (datetime.now().date().isoformat(),),
+            (today_text,),
         )
-        week_end = (datetime.now().date() + timedelta(days=7)).isoformat()
-        today_text = datetime.now().date().isoformat()
-        today_schedules = [row for row in upcoming_schedules if row["schedule_date"] == today_text]
         week_schedules = query_db(
             """
-            SELECT c.id, c.schedule_date, c.schedule_time, c.title, s.name AS student_name, c.student_id
+            SELECT c.id, c.schedule_date, c.schedule_time, c.title, s.name AS student_name,
+                   s.class_name, c.student_id
             FROM counsel_schedules c
             LEFT JOIN students s ON s.id = c.student_id
             WHERE c.status = 'planned' AND c.schedule_date > ? AND c.schedule_date <= ?
             ORDER BY c.schedule_date ASC, c.schedule_time ASC, c.id ASC
-            LIMIT 10
+            LIMIT 6
             """,
-            (today_text, week_end),
+            (today_text, (today + timedelta(days=7)).isoformat()),
         )
-        backup_files = list_backup_files()
+        unread_notes = [n for n in get_recent_notifications(10) if not n["is_read"]][:5]
 
-        mini_today = datetime.now().date()
-        mini_year, mini_month = mini_today.year, mini_today.month
-        mini_cal = Calendar(firstweekday=6)
-        mini_weeks: list[list[dict[str, Any]]] = []
-        mini_dates = [d for week in mini_cal.monthdatescalendar(mini_year, mini_month) for d in week]
-        mini_holiday_years = {d.year for d in mini_dates}
-        mini_holiday_map: dict[str, str] = dict(get_korean_public_holidays(mini_holiday_years))
-        for row in query_db("SELECT holiday_date, name FROM school_holidays"):
-            mini_holiday_map[row["holiday_date"]] = row["name"] or "임시공휴일"
-        mini_vacation_map = get_vacation_date_map(mini_dates[0], mini_dates[-1])
-        mini_holiday_map.update(mini_vacation_map)
-
-        for week in mini_cal.monthdatescalendar(mini_year, mini_month):
-            week_items = []
-            for d in week:
-                iso = d.isoformat()
-                is_sunday = d.weekday() == 6
-                week_items.append({
-                    "date": iso,
-                    "day": d.day,
-                    "is_current_month": d.month == mini_month,
-                    "is_today": d == mini_today,
-                    "is_saturday": d.weekday() == 5,
-                    "is_sunday": is_sunday,
-                    "is_holiday": is_sunday or iso in mini_holiday_map,
-                })
-            mini_weeks.append(week_items)
-
-        absence_summary = query_db(
+        holidays = set(get_korean_public_holidays({today.year - 1, today.year}).keys())
+        holidays |= {row["holiday_date"] for row in query_db("SELECT holiday_date FROM school_holidays")}
+        holidays |= set(get_vacation_date_map(date(today.year - 1, 1, 1), today).keys())
+        absence_rows = query_db(
             """
-            SELECT
-              SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) AS active_count,
-              SUM(CASE WHEN is_active = 1 AND home_visit_done = 0 THEN 1 ELSE 0 END) AS home_visit_pending
-            FROM unexcused_absences
-            """,
-            one=True,
+            SELECT a.id, a.student_id, a.start_date, a.home_visit_done, a.home_visit_done_at, a.is_active,
+                   a.return_date, a.created_at, s.name AS student_name, s.class_name
+            FROM unexcused_absences a
+            JOIN students s ON s.id = a.student_id
+            WHERE a.is_active = 1
+            ORDER BY a.start_date ASC
+            """
         )
+        absences = build_absence_tracked_rows(absence_rows, holidays, today)
+
+        backups = [p for p in list_backup_files() if not p.name.endswith(".part")]
+        last_backup_text = ""
+        if backups:
+            stamp = datetime.fromtimestamp(backups[0].stat().st_mtime)
+            last_backup_text = ("오늘 " if stamp.date() == today else stamp.strftime("%m월 %d일 ")) + stamp.strftime("%H:%M")
+
+        weekday = "월화수목금토일"[today.weekday()]
+        planned_today = sum(1 for r in today_rows if r["status"] == "planned")
         return render_template(
             "index.html",
             students=students,
-            students_count=students_count,
-            logs_count=logs_count,
             latest_logs=latest_logs,
-            upcoming_schedules=upcoming_schedules,
-            backup_files=backup_files,
-            upcoming_count=upcoming_count,
+            timetable=timetable,
+            next_schedule_id=next_id,
+            today_count=len(today_rows),
+            planned_today=planned_today,
             overdue_schedules=overdue_schedules,
-            today_schedules=today_schedules,
             week_schedules=week_schedules,
-            counsel_types=get_counsel_types(),
-            today_iso=mini_today.isoformat(),
-            mini_calendar_weeks=mini_weeks,
-            mini_month_title=f"{mini_year}년 {mini_month}월",
-            mini_month_key=f"{mini_year:04d}-{mini_month:02d}",
-            mini_today_iso=mini_today.isoformat(),
-            active_absence_count=(absence_summary["active_count"] or 0),
-            home_visit_pending_count=(absence_summary["home_visit_pending"] or 0),
+            unread_notes=unread_notes,
+            absences=absences,
+            counsel_types=sort_types_by_use(get_counsel_types()),
+            today_iso=today_text,
+            today_title=f"{today.month}월 {today.day}일 {weekday}요일",
+            last_backup_text=last_backup_text,
         )
 
     @app.route("/backup/create", methods=["POST"])
     def create_backup() -> str:
         backup_name = create_backup_archive(trigger="manual")
         flash(f"백업 파일을 생성했습니다: {backup_name}")
-        return redirect(url_for("index"))
+        return redirect(url_for("backup_settings"))
 
     @app.route("/backup/download/<path:filename>")
     def download_backup(filename: str):
@@ -564,11 +588,11 @@ def create_app() -> Flask:
         backup_file = request.files.get("backup_file")
         if backup_file is None or not (backup_file.filename or "").strip():
             flash("복원할 백업 파일(.zip 또는 .zip.enc)을 선택해 주세요.")
-            return redirect(url_for("index"))
+            return redirect(url_for("backup_settings"))
 
         if not (backup_file.filename.lower().endswith(".zip") or backup_file.filename.lower().endswith(".zip.enc")):
             flash("백업 파일은 .zip 또는 .zip.enc 형식만 복원할 수 있습니다.")
-            return redirect(url_for("index"))
+            return redirect(url_for("backup_settings"))
 
         input_passphrase = request.form.get("backup_passphrase", "").strip()
         backup_passphrase = input_passphrase or get_backup_passphrase()
@@ -585,7 +609,7 @@ def create_app() -> Flask:
         except Exception as exc:
             flash(f"백업 복원에 실패했습니다: {exc}")
 
-        return redirect(url_for("index"))
+        return redirect(url_for("backup_settings"))
 
     @app.route("/notifications")
     def notifications_page() -> str:
@@ -726,6 +750,7 @@ def create_app() -> Flask:
 
         return render_template(
             "settings_backup.html",
+            backup_files=list_backup_files(),
             env_configured=env_configured,
             has_stored_passphrase=bool(stored_passphrase),
             effective_source=effective_source,
@@ -1735,6 +1760,14 @@ def create_app() -> Flask:
                 prefill_slot = "직접입력"
                 prefill_custom_slot = req_time
 
+        slot_param = request.args.get("slot", "").strip()
+        if slot_param and not prefill_request:
+            if slot_param in schedule_slots:
+                prefill_slot = slot_param
+            else:
+                prefill_slot = "직접입력"
+                prefill_custom_slot = slot_param
+
         edit_schedule = None
         if edit_schedule_id.isdigit():
             edit_schedule = query_db(
@@ -1926,8 +1959,61 @@ def create_app() -> Flask:
             (datetime.now().date().isoformat(),),
         )
 
+        # 주간 교시표: 고른 날짜가 든 주(월~금, 주말에 일정이 있으면 주말도)
+        view = request.args.get("view", "week").strip()
+        week_start = selected_date_obj - timedelta(days=selected_date_obj.weekday())
+        week_end = week_start + timedelta(days=6)
+        week_rows = query_db(
+            """
+            SELECT c.id, c.schedule_date, c.schedule_time, c.title, c.status,
+                   s.id AS student_id, s.name AS student_name, s.class_name
+            FROM counsel_schedules c
+            LEFT JOIN students s ON s.id = c.student_id
+            WHERE c.schedule_date BETWEEN ? AND ?
+            ORDER BY c.schedule_time ASC, c.id ASC
+            """,
+            (week_start.isoformat(), week_end.isoformat()),
+        )
+        week_holidays = dict(get_korean_public_holidays({week_start.year, week_end.year}))
+        for row in temp_holiday_rows:
+            week_holidays[row["holiday_date"]] = row["name"] or "임시공휴일"
+        week_holidays.update(get_vacation_date_map(week_start, week_end))
+        today_d = datetime.now().date()
+        weekend_used = any(date.fromisoformat(r["schedule_date"]).weekday() >= 5 for r in week_rows)
+        week_days = []
+        for i in range(7 if weekend_used else 5):
+            d = week_start + timedelta(days=i)
+            week_days.append({
+                "date": d.isoformat(),
+                "label": f"{'월화수목금토일'[i]} {d.month}/{d.day}",
+                "is_today": d == today_d,
+                "is_past": d < today_d,
+                "holiday": week_holidays.get(d.isoformat(), ""),
+            })
+        week_cells: dict[str, dict[str, list[Any]]] = {}
+        other_label = "그 밖"
+        has_other = False
+        for r in week_rows:
+            key = (r["schedule_time"] or "").strip()
+            if key not in schedule_slots:
+                key = other_label
+                has_other = True
+            week_cells.setdefault(key, {}).setdefault(r["schedule_date"], []).append(r)
+        week_slots = list(schedule_slots) + ([other_label] if has_other else [])
+        week_title = f"{week_start.month}월 {week_start.day}일 – {(week_start + timedelta(days=len(week_days) - 1)).month}월 {(week_start + timedelta(days=len(week_days) - 1)).day}일"
+
         return render_template(
             "schedule.html",
+            view="month" if view == "month" else "week",
+            week_days=week_days,
+            week_slots=week_slots,
+            week_cells=week_cells,
+            week_title=week_title,
+            other_slot_label=other_label,
+            prev_week=(week_start - timedelta(days=7)).isoformat(),
+            next_week=(week_start + timedelta(days=7)).isoformat(),
+            this_week=today_d.isoformat(),
+            today_iso=today_d.isoformat(),
             students=student_rows,
             selected_date=selected_date,
             selected_month=first_day_of_month.strftime("%Y-%m"),
@@ -2299,6 +2385,21 @@ def create_app() -> Flask:
         elif status_f in STUDENT_STATUSES:
             where.append("COALESCE(s.status, '재학') = ?")
             params.append(status_f)
+        class_rows = query_db(
+            f"""
+            SELECT s.class_name, COUNT(*) AS cnt
+            FROM students s
+            WHERE s.student_no NOT IN ('NEIS_IMPORT') AND {ACTIVE_SQL} AND COALESCE(s.class_name, '') != ''
+            GROUP BY s.class_name
+            ORDER BY MIN(CAST(s.grade AS INTEGER)), MIN(CAST(s.class_no AS INTEGER)), s.class_name
+            """
+        )
+        class_f = request.args.get("class", "").strip()
+        if not class_f and not q and status_f == "active" and class_rows:
+            class_f = class_rows[0]["class_name"]
+        if class_f:
+            where.append("s.class_name = ?")
+            params.append(class_f)
         if q:
             where.append(
                 "(s.student_no LIKE ? OR s.name LIKE ? OR s.class_name LIKE ? OR s.grade LIKE ? OR s.class_no LIKE ? OR s.homeroom_teacher LIKE ?)"
@@ -2307,7 +2408,9 @@ def create_app() -> Flask:
         student_rows = query_db(
             f"""
             SELECT s.id, s.student_no, s.name, s.grade, s.class_no, s.class_name, s.homeroom_teacher,
-                   s.phone, s.guardian_phone, s.note, COALESCE(s.status, '재학') AS status, s.school_year
+                   s.phone, s.guardian_phone, s.note, COALESCE(s.status, '재학') AS status, s.school_year,
+                   (SELECT COUNT(*) FROM counsel_logs l WHERE l.student_id = s.id) AS log_count,
+                   (SELECT MAX(l.date) FROM counsel_logs l WHERE l.student_id = s.id) AS last_log_date
             FROM students s
             WHERE {" AND ".join(where)}
             ORDER BY s.grade, CAST(s.class_no AS INTEGER), s.student_no, s.name
@@ -2324,6 +2427,8 @@ def create_app() -> Flask:
         return render_template(
             "students.html",
             students=student_rows,
+            class_rows=class_rows,
+            class_f=class_f,
             q=q,
             grades=grades,
             grade_class_map=grade_class_map,
@@ -2612,6 +2717,7 @@ def create_app() -> Flask:
 
         return render_template(
             "new_log.html",
+            schedule_slots=get_schedule_slots(),
             students=student_rows,
             requested_student_id=int(requested_student) if requested_student.isdigit() else None,
             today_iso=datetime.now().date().isoformat(),
@@ -3066,14 +3172,90 @@ def create_app() -> Flask:
             )
             logs_with_files.append({"log": row, "files": files})
 
+        roster = query_db(
+            """
+            SELECT s.id, s.name, s.student_no, s.class_no,
+                   (SELECT COUNT(*) FROM counsel_logs l WHERE l.student_id = s.id) AS log_count,
+                   (SELECT COUNT(*) FROM homeroom_referrals r WHERE r.student_id = s.id) AS referral_count
+            FROM students s
+            WHERE COALESCE(s.class_name, '') = COALESCE(?, '') AND (s.status IS NULL OR s.status = '재학' OR s.id = ?)
+              AND s.student_no != 'NEIS_IMPORT'
+            ORDER BY s.student_no, s.name
+            """,
+            (student["class_name"], student_id),
+        ) if student["class_name"] else []
+        referrals = query_db(
+            "SELECT id, teacher_name, request_reason, created_at FROM homeroom_referrals WHERE student_id = ? ORDER BY created_at DESC",
+            (student_id,),
+        )
+        absences = query_db(
+            "SELECT id, start_date, home_visit_done, home_visit_done_at, is_active, return_date FROM unexcused_absences WHERE student_id = ? ORDER BY start_date DESC",
+            (student_id,),
+        )
+        next_schedule = query_db(
+            """
+            SELECT schedule_date, schedule_time, title FROM counsel_schedules
+            WHERE student_id = ? AND status = 'planned' AND schedule_date >= ?
+            ORDER BY schedule_date, schedule_time LIMIT 1
+            """,
+            (student_id, datetime.now().date().isoformat()),
+            one=True,
+        )
+        type_counts: dict[str, int] = {}
+        months: list[dict[str, Any]] = []
+        for item in logs_with_files:
+            log = item["log"]
+            type_counts[log["type"]] = type_counts.get(log["type"], 0) + 1
+            key = (log["date"] or "")[:7]
+            if not months or months[-1]["key"] != key:
+                label = f"{int(key[:4])}년 {int(key[5:7])}월" if len(key) == 7 and key[:4].isdigit() and key[5:7].isdigit() else "날짜 없음"
+                months.append({"key": key, "label": label, "entries": []})
+            months[-1]["entries"].append(item)
+        top_types = [name for name, _ in sorted(type_counts.items(), key=lambda kv: -kv[1])[:2]]
+
         return render_template(
             "student_detail.html",
             student=student,
             logs=logs_with_files,
+            log_months=months,
+            roster=roster,
+            referrals=referrals,
+            absences=absences,
+            next_schedule=next_schedule,
+            top_types=top_types,
             case_concept=concept_row,
             case_concept_theories=CASE_CONCEPT_THEORIES,
             student_statuses=STUDENT_STATUSES,
         )
+
+    @app.route("/students/<int:student_id>/recent-logs.json")
+    def student_recent_logs(student_id: int):
+        exclude = request.args.get("exclude", "").strip()
+        rows = query_db(
+            """
+            SELECT id, date, type, counsel_period, summary, action_plan
+            FROM counsel_logs
+            WHERE student_id = ? AND id != ?
+            ORDER BY date DESC, created_at DESC
+            LIMIT 3
+            """,
+            (student_id, int(exclude) if exclude.isdigit() else -1),
+        )
+        total = query_db("SELECT COUNT(*) AS cnt FROM counsel_logs WHERE student_id = ?", (student_id,), one=True)["cnt"]
+        resp = jsonify({
+            "total": total,
+            "detail_url": url_for("student_detail", student_id=student_id),
+            "logs": [
+                {
+                    "id": r["id"], "date": r["date"], "type": r["type"], "period": r["counsel_period"] or "",
+                    "summary": r["summary"], "plan": r["action_plan"] or "",
+                    "url": url_for("edit_log", log_id=r["id"]),
+                }
+                for r in rows
+            ],
+        })
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @app.route("/uploads/<path:filename>")
     def uploaded_file(filename: str):
@@ -4446,6 +4628,17 @@ def request_openai_api_health(api_key: str) -> None:
     except url_error.URLError as exc:
         raise RuntimeError("OpenAI API 연결 실패: 네트워크를 확인하세요.") from exc
 
+
+
+def sort_types_by_use(types: list[Any], days: int = 365) -> list[Any]:
+    """자주 쓴 상담 유형이 앞에 오도록 정렬한다(같으면 원래 순서)."""
+    since = (datetime.now().date() - timedelta(days=days)).isoformat()
+    counts = {
+        row["type"]: row["cnt"]
+        for row in query_db("SELECT type, COUNT(*) AS cnt FROM counsel_logs WHERE date >= ? GROUP BY type", (since,))
+    }
+    order = {t["name"]: i for i, t in enumerate(types)}
+    return sorted(types, key=lambda t: (-counts.get(t["name"], 0), order[t["name"]]))
 
 
 DEFAULT_SCHEDULE_SLOTS = [

@@ -1,48 +1,61 @@
 {% extends "base.html" %}
 {% block content %}
-<section class="card">
-  <div class="page-intro">
-    <h1 class="page-title">학생 관리</h1>
-    <div class="button-row">
-      <a class="btn btn-secondary" href="#register" onclick="document.getElementById('register').open = true">학생 등록</a>
-      <a class="btn btn-secondary" href="#promotion" onclick="document.getElementById('promotion').open = true">새 학년도 진급</a>
-    </div>
-  </div>
-  {% if stale_count and status_f != 'stale' %}
-  <p class="notice-banner">지난 학년도에 머물러 있는 재학생이 {{ stale_count }}명 있습니다. 새 학년도 진급을 했다면 <a href="{{ url_for('students', status='stale') }}">확인해 주세요</a>.</p>
-  {% endif %}
-  <form method="get" class="search-form">
-    <label class="sr-only" for="student-q">검색어</label>
-    <input id="student-q" name="q" value="{{ q }}" placeholder="학번/이름/학년/반/담임 검색" type="search">
-    <label class="sr-only" for="student-status">상태</label>
-    <select id="student-status" name="status">
-      <option value="active" {% if status_f == 'active' %}selected{% endif %}>재학생</option>
-      <option value="stale" {% if status_f == 'stale' %}selected{% endif %}>지난 학년도(확인 필요){% if stale_count %} {{ stale_count }}{% endif %}</option>
-      {% for st in student_statuses if st != '재학' %}<option value="{{ st }}" {% if status_f == st %}selected{% endif %}>{{ st }}</option>{% endfor %}
-      <option value="all" {% if status_f == 'all' %}selected{% endif %}>전체</option>
-    </select>
-    <button class="btn" type="submit">검색</button>
-  </form>
-
-  <table>
-    <thead><tr><th>학번</th><th>이름</th><th>학년</th><th>반</th><th>담임</th><th>상세</th></tr></thead>
-    <tbody>
-      {% for s in students %}
-      <tr>
-        <td>{{ s.student_no }}</td>
-        <td>{{ s.name }}{% if s.status != '재학' %} <span class="badge">{{ s.status }}</span>{% endif %}</td>
-        <td>{{ s.grade or '-' }}</td>
-        <td>{{ s.class_no or s.class_name or '-' }}</td>
-        <td>{{ s.homeroom_teacher or '-' }}</td>
-        <td><a href="{{ url_for('student_detail', student_id=s.id) }}">이력 보기</a> · <a href="{{ url_for('new_log', student_id=s.id) }}">기록 쓰기</a></td>
-      </tr>
+<div class="master-detail">
+  <nav class="roster" aria-label="학급">
+    <div class="roster-head"><p class="roster-title">학급</p></div>
+    <ul>
+      {% for c in class_rows %}
+      <li><a class="roster-row{% if c.class_name == class_f %} current{% endif %}" href="{{ url_for('students', **{'class': c.class_name}) }}"{% if c.class_name == class_f %} aria-current="page"{% endif %}>
+        <span>{{ c.class_name }}</span><span class="roster-tags muted">{{ c.cnt }}명</span></a></li>
       {% else %}
-      <tr><td colspan="6">{% if q or status_f != 'active' %}조건에 맞는 학생이 없습니다.{% else %}등록된 학생이 없습니다. 아래 학생 등록에서 명렬표 엑셀을 올리면 한 번에 등록됩니다.{% endif %}</td></tr>
+      <li class="empty-state">등록된 학급이 없습니다.</li>
       {% endfor %}
-    </tbody>
-  </table>
-</section>
+    </ul>
+  </nav>
 
+  <div class="detail">
+    <div class="detail-head">
+      <h1 class="page-title">{% if q %}‘{{ q }}’ 찾은 학생{% elif class_f %}{{ class_f }}{% else %}학생{% endif %} <span class="muted page-count">{{ students | length }}명</span></h1>
+      <div class="button-row">
+        <a class="btn btn-secondary" href="#register" onclick="document.getElementById('register').open = true">학생 등록</a>
+        <a class="btn btn-secondary" href="#promotion" onclick="document.getElementById('promotion').open = true">새 학년도 진급</a>
+      </div>
+    </div>
+    {% if stale_count and status_f != 'stale' %}
+    <p class="notice-banner">지난 학년도에 머물러 있는 재학생이 {{ stale_count }}명 있습니다. 새 학년도 진급을 했다면 <a href="{{ url_for('students', status='stale') }}">확인해 주세요</a>.</p>
+    {% endif %}
+    <form method="get" class="search-form">
+      <label class="sr-only" for="student-q">검색어</label>
+      <input id="student-q" name="q" value="{{ q }}" placeholder="학번·이름·반·담임" type="search">
+      <label class="sr-only" for="student-status">상태</label>
+      <select id="student-status" name="status">
+        <option value="active" {% if status_f == 'active' %}selected{% endif %}>재학생</option>
+        <option value="stale" {% if status_f == 'stale' %}selected{% endif %}>지난 학년도(확인 필요){% if stale_count %} {{ stale_count }}{% endif %}</option>
+        {% for st in student_statuses if st != '재학' %}<option value="{{ st }}" {% if status_f == st %}selected{% endif %}>{{ st }}</option>{% endfor %}
+        <option value="all" {% if status_f == 'all' %}selected{% endif %}>전체</option>
+      </select>
+      <button class="btn btn-secondary" type="submit">전체에서 찾기</button>
+    </form>
+
+    <div class="table-wrap card">
+    <table class="plain-table">
+      <thead><tr><th scope="col" style="width: 14%">학번</th><th scope="col" style="width: 22%">이름</th><th scope="col" style="width: 12%">반</th><th scope="col" style="width: 14%">상담</th><th scope="col" style="width: 16%">마지막 상담</th><th scope="col" style="width: 22%"><span class="sr-only">바로 가기</span></th></tr></thead>
+      <tbody>
+        {% for s in students %}
+        <tr>
+          <td class="num">{{ s.student_no }}</td>
+          <td><a href="{{ url_for('student_detail', student_id=s.id) }}">{{ s.name }}</a>{% if s.status != '재학' %} <span class="badge">{{ s.status }}</span>{% endif %}</td>
+          <td>{{ s.class_name or '-' }}</td>
+          <td>{% if s.log_count %}{{ s.log_count }}회{% else %}<span class="muted">-</span>{% endif %}</td>
+          <td class="num">{{ s.last_log_date or '-' }}</td>
+          <td><a href="{{ url_for('new_log', student_id=s.id) }}">기록 쓰기</a></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="empty-state">{% if q or status_f != 'active' %}조건에 맞는 학생이 없습니다.{% else %}등록된 학생이 없습니다. 아래 학생 등록에서 명렬표 엑셀을 올리면 한 번에 등록됩니다.{% endif %}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    </div>
 <details class="card fold-card" id="register"{% if not students and not q and status_f == 'active' %} open{% endif %}>
   <summary><h2>학생 등록</h2> <span class="muted">한 명씩 입력하거나 명렬표 엑셀로 한 번에</span></summary>
   <h3>한 명씩 등록</h3>
@@ -91,4 +104,6 @@
     <button class="btn" type="submit">미리보기</button>
   </form>
 </details>
+  </div>
+</div>
 {% endblock %}

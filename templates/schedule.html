@@ -1,12 +1,69 @@
 {% extends "base.html" %}
 {% block content %}
+<div class="sched-head">
+  <h1 class="page-title">일정</h1>
+  {% if view == 'week' %}
+  <div class="sched-nav">
+    <a class="btn btn-secondary icon-btn" href="{{ url_for('schedule', date=prev_week) }}" aria-label="지난주">‹</a>
+    <strong class="num">{{ week_title }}</strong>
+    <a class="btn btn-secondary icon-btn" href="{{ url_for('schedule', date=next_week) }}" aria-label="다음 주">›</a>
+    <a class="btn btn-secondary" href="{{ url_for('schedule', date=this_week) }}">이번 주</a>
+  </div>
+  {% endif %}
+  <nav class="seg" aria-label="보기">
+    <a href="{{ url_for('schedule', date=selected_date) }}"{% if view == 'week' %} aria-current="page"{% endif %}>주간</a>
+    <a href="{{ url_for('schedule', view='month', date=selected_date, month=selected_date[:7]) }}"{% if view == 'month' %} aria-current="page"{% endif %}>월간</a>
+  </nav>
+</div>
+
+{% if view == 'week' %}
+<div class="sched-legend">
+  <span><span class="sw sw-plan" aria-hidden="true"></span>예정</span>
+  <span><span class="sw sw-done" aria-hidden="true"></span>기록함</span>
+  <span><span class="sw sw-miss" aria-hidden="true"></span>지났는데 기록 안 됨</span>
+  <span class="sched-legend-tip">빈 칸을 누르면 그 날짜·교시로 일정을 만듭니다</span>
+</div>
+<div class="table-wrap">
+  <table class="week-grid">
+    <thead>
+      <tr>
+        <th scope="col" style="width: 9%"><span class="sr-only">교시</span></th>
+        {% for d in week_days %}<th scope="col" style="width: {{ (91 / (week_days | length)) | round(1) }}%" class="{% if d.is_today %}is-today{% endif %}">{{ d.label }}{% if d.is_today %} · 오늘{% endif %}{% if d.holiday %}<span class="wg-holiday">{{ d.holiday }}</span>{% endif %}</th>{% endfor %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for slot in week_slots %}
+      <tr>
+        <th scope="row">{{ slot }}</th>
+        {% for d in week_days %}
+        {% set items = (week_cells.get(slot) or {}).get(d.date) or [] %}
+        <td class="{% if d.is_today %}is-today{% endif %}{% if d.holiday %} is-holiday{% endif %}">
+          {% for item in items %}
+            {% set missed = item.status == 'planned' and d.is_past %}
+            <a class="wg-ev {% if item.status != 'planned' %}done{% elif missed %}miss{% endif %}" href="{% if item.status == 'planned' %}{{ url_for('new_log', schedule_id=item.id) }}{% else %}{{ url_for('schedule', date=d.date, view='week') }}#day-list{% endif %}">
+              <strong class="pii">{% if item.class_name %}{{ item.class_name }} {% endif %}{{ item.student_name or item.title }}</strong>
+              <span class="pii">{% if item.student_name %}{{ item.title }}{% endif %}{% if slot == other_slot_label and item.schedule_time %} · {{ item.schedule_time }}{% endif %}</span>
+              <span class="wg-state">{% if item.status != 'planned' %}✓ 기록함{% elif missed %}! 기록 안 됨{% else %}기록 쓰기{% endif %}</span>
+            </a>
+          {% endfor %}
+          {% if not items and slot != other_slot_label %}
+          <a class="wg-add" href="{{ url_for('schedule', date=d.date, slot=slot) }}#schedule-form" aria-label="{{ d.label }} {{ slot }}에 일정 추가">+ 추가</a>
+          {% endif %}
+        </td>
+        {% endfor %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
 <section class="card">
   <div class="calendar-header">
-    <h1 class="page-title">월간 상담 달력</h1>
+    <h2 class="sr-only">월간 달력</h2>
     <div class="calendar-nav">
-      <a class="btn" href="{{ url_for('schedule', month=prev_month, date=prev_month ~ '-01') }}">◀ 이전달</a>
+      <a class="btn btn-secondary" href="{{ url_for('schedule', view='month', month=prev_month, date=prev_month ~ '-01') }}">◀ 이전달</a>
       <strong>{{ month_title }}</strong>
-      <a class="btn" href="{{ url_for('schedule', month=next_month, date=next_month ~ '-01') }}">다음달 ▶</a>
+      <a class="btn btn-secondary" href="{{ url_for('schedule', view='month', month=next_month, date=next_month ~ '-01') }}">다음달 ▶</a>
     </div>
   </div>
 
@@ -17,7 +74,7 @@
     {% for week in calendar_weeks %}
       {% for day in week %}
       <div class="day-cell {% if not day.is_current_month %}outside{% endif %} {% if day.is_selected %}selected{% endif %} {% if day.is_today %}today{% endif %} {% if day.is_holiday %}holiday{% endif %} {% if day.is_saturday %}saturday{% endif %} {% if day.is_sunday %}sunday{% endif %}">
-        <a class="day-number" href="{{ url_for('schedule', month=selected_month, date=day.date) }}">{{ day.day }}</a>
+        <a class="day-number" href="{{ url_for('schedule', view='month', month=selected_month, date=day.date) }}">{{ day.day }}</a>
         {% if day.is_holiday %}<div class="holiday-chip">{{ day.holiday_name }}</div>{% endif %}
         {% for item in day.schedules %}
           <div class="event-chip {{ item.status }}">
@@ -33,7 +90,9 @@
   </div>
 </section>
 
-<section class="card">
+{% endif %}
+
+<section class="card" id="schedule-form">
   <div class="page-intro">
     <div>
       <h2>{% if edit_schedule %}상담 일정 수정{% else %}상담 일정 등록{% endif %}</h2>
@@ -88,7 +147,7 @@
   </form>
 </section>
 
-<section class="card">
+<section class="card" id="day-list">
   <h2>{{ selected_date }} 상담 일정</h2>
   <table>
     <thead><tr><th>시간</th><th>학생</th><th>제목</th><th>상태</th><th>처리</th></tr></thead>
@@ -104,7 +163,7 @@
           {% endif %}
         </td>
         <td>{{ row.title }}</td>
-        <td>{{ row.status }}</td>
+        <td>{{ '예정' if row.status == 'planned' else '기록함' }}</td>
         <td>
           {% if row.status == 'planned' %}
             <a class="btn" href="{{ url_for('new_log', schedule_id=row.id) }}">상담일지 등록</a>

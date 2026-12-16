@@ -3740,8 +3740,11 @@ def list_backup_files() -> list[Path]:
 
 
 def prune_old_backups() -> None:
-    backups = list_backup_files()
-    for old_file in backups[MAX_BACKUP_FILES:]:
+    # 복원 직전 백업은 되돌리기용이라 일반 백업 개수와 따로 셉니다(최근 5개 보관).
+    backups = [p for p in list_backup_files() if not p.name.endswith(".part")]
+    regular = [p for p in backups if "_pre_restore" not in p.name]
+    pre_restore = [p for p in backups if "_pre_restore" in p.name]
+    for old_file in regular[MAX_BACKUP_FILES:] + pre_restore[5:]:
         old_file.unlink(missing_ok=True)
 
 
@@ -3816,28 +3819,65 @@ def decrypt_backup_bytes(enc_blob: bytes, passphrase: str) -> bytes:
     return xor_stream(ciphertext, enc_key, nonce)
 
 
+def snapshot_database(target_path: Path) -> None:
+    """실행 중인 DB를 SQLite 백업 API로 일관되게 복사합니다(파일 복사는 쓰는 도중이면 깨질 수 있음)."""
+    source = sqlite3.connect(DB_PATH)
+    try:
+        dest = sqlite3.connect(target_path)
+        try:
+            source.backup(dest)
+        finally:
+            dest.close()
+    finally:
+        source.close()
+
+
+def verify_database_file(db_file: Path) -> None:
+    try:
+        conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True)
+        try:
+            result = conn.execute("PRAGMA integrity_check").fetchone()
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        finally:
+            conn.close()
+    except sqlite3.DatabaseError as exc:
+        raise ValueError("백업 안의 DB 파일을 열 수 없습니다. 손상되었거나 카운슬로그 백업이 아닙니다.") from exc
+    if not result or result[0] != "ok":
+        raise ValueError("백업 안의 DB 파일이 손상되어 복원하지 않았습니다.")
+    if not {"students", "counsel_logs"} <= tables:
+        raise ValueError("카운슬로그 백업 파일이 아닙니다(학생·상담 기록 표가 없음).")
+
+
 def create_backup_archive(trigger: str = "auto") -> str:
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     backup_name = f"counsel_backup_{timestamp}_{trigger}.zip"
-    backup_path = BACKUP_DIR / backup_name
 
-    with zipfile.ZipFile(backup_path, "w", compression=zipfile.ZIP_DEFLATED) as zip_file:
+    buffer = BytesIO()
+    with tempfile.TemporaryDirectory(prefix="counsel_backup_") as tmp_dir_text:
+        snapshot_path = Path(tmp_dir_text) / "counsel.db"
         if DB_PATH.exists():
-            zip_file.write(DB_PATH, arcname="counsel.db")
-        if UPLOAD_DIR.exists():
-            for file_path in UPLOAD_DIR.rglob("*"):
-                if file_path.is_file():
-                    arcname = Path("uploads") / file_path.relative_to(UPLOAD_DIR)
-                    zip_file.write(file_path, arcname=str(arcname))
+            snapshot_database(snapshot_path)
+        with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as zip_file:
+            if snapshot_path.exists():
+                zip_file.write(snapshot_path, arcname="counsel.db")
+            if UPLOAD_DIR.exists():
+                for file_path in UPLOAD_DIR.rglob("*"):
+                    if file_path.is_file():
+                        arcname = Path("uploads") / file_path.relative_to(UPLOAD_DIR)
+                        zip_file.write(file_path, arcname=arcname.as_posix())
 
+    payload = buffer.getvalue()
     passphrase = get_backup_passphrase()
     if passphrase:
-        encrypted_blob = encrypt_backup_bytes(backup_path.read_bytes(), passphrase)
-        encrypted_path = backup_path.with_suffix(backup_path.suffix + ".enc")
-        encrypted_path.write_bytes(encrypted_blob)
-        backup_path.unlink(missing_ok=True)
-        backup_name = encrypted_path.name
+        # 평문 zip을 디스크에 한 번도 쓰지 않고 바로 암호화본만 저장합니다.
+        payload = encrypt_backup_bytes(payload, passphrase)
+        backup_name += ".enc"
+
+    backup_path = BACKUP_DIR / backup_name
+    tmp_path = backup_path.with_name(backup_path.name + ".part")
+    tmp_path.write_bytes(payload)
+    os.replace(tmp_path, backup_path)
 
     prune_old_backups()
     return backup_name
@@ -3856,43 +3896,64 @@ def restore_backup_archive(uploaded_file, backup_passphrase: str = "") -> None:
         if raw_bytes.startswith(BACKUP_ENCRYPTION_MAGIC):
             passphrase = (backup_passphrase or "").strip() or get_backup_passphrase()
             if not passphrase:
-                raise ValueError("암호화 백업을 복원하려면 백업 암호를 설정해 주세요.")
+                raise ValueError("암호화 백업을 복원하려면 백업 암호를 입력해 주세요.")
             zip_bytes = decrypt_backup_bytes(raw_bytes, passphrase)
         else:
             zip_bytes = raw_bytes
 
         zip_path = tmp_dir / "backup.zip"
         zip_path.write_bytes(zip_bytes)
+        extract_dir = tmp_dir / "extracted"
 
-        with zipfile.ZipFile(zip_path, "r") as zip_file:
+        try:
+            zip_file = zipfile.ZipFile(zip_path, "r")
+        except zipfile.BadZipFile as exc:
+            raise ValueError("백업 파일이 zip 형식이 아니거나 손상되었습니다.") from exc
+        with zip_file:
             names = [name for name in zip_file.namelist() if not name.endswith("/")]
             for name in names:
                 path = Path(name)
-                if path.is_absolute() or ".." in path.parts:
+                if path.is_absolute() or ".." in path.parts or ":" in name:
                     raise ValueError("백업 파일 경로가 올바르지 않습니다.")
 
             db_candidates = [name for name in names if Path(name).name == "counsel.db"]
             if not db_candidates:
                 raise ValueError("백업 파일에 counsel.db가 없습니다.")
 
-            zip_file.extractall(tmp_dir)
+            zip_file.extractall(extract_dir)
 
-        restored_db = next((tmp_dir / rel for rel in db_candidates if (tmp_dir / rel).exists()), None)
+        restored_db = next((extract_dir / rel for rel in db_candidates if (extract_dir / rel).exists()), None)
         if restored_db is None:
             raise ValueError("백업 파일에서 DB를 찾지 못했습니다.")
+        verify_database_file(restored_db)
 
+        # 파일을 덮어쓰지 않고 백업 API로 현재 DB에 그대로 옮겨 씁니다(열린 연결·WAL과 충돌하지 않음).
         DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(restored_db, DB_PATH)
+        source = sqlite3.connect(restored_db)
+        try:
+            dest = sqlite3.connect(DB_PATH)
+            try:
+                source.backup(dest)
+            finally:
+                dest.close()
+        finally:
+            source.close()
 
         upload_candidates = [
-            tmp_dir / "uploads",
-            tmp_dir / "data" / "uploads",
+            extract_dir / "uploads",
+            extract_dir / "data" / "uploads",
         ]
         restored_uploads = next((cand for cand in upload_candidates if cand.exists() and cand.is_dir()), None)
         if restored_uploads is not None:
+            staged = UPLOAD_DIR.with_name(UPLOAD_DIR.name + ".restoring")
+            old = UPLOAD_DIR.with_name(UPLOAD_DIR.name + ".old")
+            shutil.rmtree(staged, ignore_errors=True)
+            shutil.rmtree(old, ignore_errors=True)
+            shutil.copytree(restored_uploads, staged)
             if UPLOAD_DIR.exists():
-                shutil.rmtree(UPLOAD_DIR)
-            shutil.copytree(restored_uploads, UPLOAD_DIR)
+                os.replace(UPLOAD_DIR, old)
+            os.replace(staged, UPLOAD_DIR)
+            shutil.rmtree(old, ignore_errors=True)
 
 
 def ensure_daily_auto_backup() -> str | None:

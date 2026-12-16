@@ -2524,17 +2524,14 @@ def create_app() -> Flask:
             linked_schedule_id = request.form.get("schedule_id", "").strip()
 
             duration_minutes = None
-            if duration_minutes_raw:
-                try:
-                    duration_minutes = int(duration_minutes_raw)
-                    if duration_minutes <= 0:
-                        raise ValueError
-                except ValueError:
-                    flash("소요시간은 1 이상의 숫자(분)로 입력해 주세요.")
-                    return redirect(url_for("new_log", schedule_id=linked_schedule_id))
+            field_errors = log_form_errors(student_id, date, log_type, summary, duration_minutes_raw)
+            if duration_minutes_raw and "duration_minutes" not in field_errors:
+                duration_minutes = int(duration_minutes_raw)
 
-            if not student_id or not date or not log_type or not summary:
-                flash("학생, 상담일, 상담유형, 상담제목은 필수입니다.")
+            if field_errors:
+                flash(f"저장하지 못했습니다. {len(field_errors)}곳을 확인해 주세요.", "error")
+                g.field_errors = field_errors
+                g.posted = {k: v for k, v in request.form.items() if k != "_csrf"}
             else:
                 log_id = execute_db(
                     """
@@ -2690,17 +2687,14 @@ def create_app() -> Flask:
             next_date = request.form.get("next_date", "").strip()
 
             duration_minutes = None
-            if duration_minutes_raw:
-                try:
-                    duration_minutes = int(duration_minutes_raw)
-                    if duration_minutes <= 0:
-                        raise ValueError
-                except ValueError:
-                    flash("소요시간은 1 이상의 숫자(분)로 입력해 주세요.")
-                    return redirect(url_for("edit_log", log_id=log_id))
+            field_errors = log_form_errors(student_id, log_date, log_type, summary, duration_minutes_raw)
+            if duration_minutes_raw and "duration_minutes" not in field_errors:
+                duration_minutes = int(duration_minutes_raw)
 
-            if not student_id or not log_date or not log_type or not summary:
-                flash("학생, 상담일, 상담유형, 상담제목은 필수입니다.")
+            if field_errors:
+                flash(f"저장하지 못했습니다. {len(field_errors)}곳을 확인해 주세요.", "error")
+                g.field_errors = field_errors
+                g.posted = {k: v for k, v in request.form.items() if k != "_csrf"}
             else:
                 execute_db(
                     """
@@ -4932,6 +4926,26 @@ def execute_db(query: str, params: tuple[Any, ...] = ()) -> int:
     row_id = cur.lastrowid
     cur.close()
     return row_id
+
+
+def log_form_errors(student_id: str, log_date: str, log_type: str, summary: str, duration_raw: str) -> dict[str, str]:
+    """상담일지 폼에서 빠지거나 잘못된 칸을 {칸 이름: 문장}으로 돌려줍니다(칸 옆 오류 표시용)."""
+    errors: dict[str, str] = {}
+    if not student_id:
+        errors["student_id"] = "학생을 골라 주세요."
+    if not log_date:
+        errors["date"] = "상담일을 입력해 주세요."
+    if not log_type:
+        errors["type"] = "상담구분을 골라 주세요."
+    if not summary:
+        errors["summary"] = "상담제목을 입력해 주세요."
+    if duration_raw:
+        try:
+            if int(duration_raw) <= 0:
+                raise ValueError
+        except ValueError:
+            errors["duration_minutes"] = "소요시간은 1 이상의 숫자(분)로 입력해 주세요."
+    return errors
 
 
 def clean_display_filename(filename: str) -> str:

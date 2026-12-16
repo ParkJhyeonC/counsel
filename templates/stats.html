@@ -27,18 +27,18 @@
     <button class="btn" type="button" id="neis-export-btn">월간통계(나이스 업로드) 엑셀 다운로드</button>
     <a class="btn btn-secondary" href="{{ url_for('stats_annual_ledger', year=selected_year) }}" target="_blank">개인상담 운영대장 출력</a>
   </form>
-  <p class="muted" style="margin-top:.35rem;">
+  <p class="muted mt-1">
     나이스 업로드용 상담구분은 자동 보정됩니다: 학부모상담(학생관련상담/교사관련상담/학습관련상담/기타), 집단상담(학업/진로/학교폭력/성격/대인관계).
   </p>
 
-  <form method="post" action="{{ url_for('stats_neis_monthly_import') }}" enctype="multipart/form-data" class="search-form" style="margin-top:.6rem;">
+  <form method="post" action="{{ url_for('stats_neis_monthly_import') }}" enctype="multipart/form-data" class="search-form mt-2">
     <input type="hidden" name="year" value="{{ selected_year }}">
     <label class="full">월간통계(나이스 업로드) 엑셀 불러오기 (.xlsx)
       <input type="file" name="neis_excel" accept=".xlsx" required>
     </label>
     <button class="btn btn-secondary" type="submit">엑셀 불러와 상담일지 저장</button>
   </form>
-  <p class="muted" style="margin-top:.25rem;">내보내기와 동일한 헤더 양식(.xlsx) 파일을 업로드하면 상담일지를 일괄 등록합니다. 불러온 데이터는 <strong>학생관리 &gt; 나이스 불러오기(NEIS_IMPORT)</strong> 학생으로 저장됩니다.</p>
+  <p class="muted mt-1">내보내기와 동일한 헤더 양식(.xlsx) 파일을 업로드하면 상담일지를 일괄 등록합니다. 불러온 데이터는 <strong>학생관리 &gt; 나이스 불러오기(NEIS_IMPORT)</strong> 학생으로 저장됩니다.</p>
 
   <div class="stats-bars">
     {% set max_count = (monthly_stats | map(attribute='count') | max) if monthly_stats else 0 %}
@@ -66,7 +66,7 @@
         <td>{{ '%.1f'|format((row.count / selected_year_count * 100) if selected_year_count > 0 else 0) }}%</td>
       </tr>
       {% else %}
-      <tr><td colspan="3">해당 연도 상담유형 데이터가 없습니다.</td></tr>
+      <tr><td colspan="3" class="empty-state">이 연도에는 상담 기록이 없습니다. 다른 연도를 고르거나 상담일지를 먼저 남겨 주세요.</td></tr>
       {% endfor %}
     </tbody>
   </table>
@@ -80,7 +80,7 @@
       {% for row in yearly_stats %}
       <tr><td>{{ row.year }}</td><td>{{ row.count }}</td></tr>
       {% else %}
-      <tr><td colspan="2">상담 통계 데이터가 없습니다.</td></tr>
+      <tr><td colspan="2" class="empty-state">이 달에는 상담 기록이 없습니다. 다른 달을 고르거나 상담일지를 먼저 남겨 주세요.</td></tr>
       {% endfor %}
     </tbody>
   </table>

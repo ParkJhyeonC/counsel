@@ -35,17 +35,17 @@
       <input name="recent_grade_level" placeholder="예: 중 / 학업부진">
     </label>
     <label class="full">학생 개인의 특성(복수 선택 가능)</label>
-    <div class="full button-row" style="gap:.4rem; flex-wrap:wrap;">
+    <div class="full button-row chip-row">
       {% for option in concern_options %}
-      <label class="muted" style="display:inline-flex;align-items:center;gap:.25rem;padding:.2rem .45rem;border:1px solid #dbe5f3;border-radius:999px;">
+      <label class="muted chip-check">
         <input type="checkbox" name="concern_flags" value="{{ option }}"> {{ option }}
       </label>
       {% endfor %}
     </div>
     <label class="full">가족형태</label>
-    <div class="full button-row" style="gap:.4rem; flex-wrap:wrap;">
+    <div class="full button-row chip-row">
       {% for option in family_options %}
-      <label class="muted" style="display:inline-flex;align-items:center;gap:.25rem;padding:.2rem .45rem;border:1px solid #dbe5f3;border-radius:999px;">
+      <label class="muted chip-check">
         <input type="checkbox" name="family_types" value="{{ option }}"> {{ option }}
       </label>
       {% endfor %}

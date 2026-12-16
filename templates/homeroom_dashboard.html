@@ -49,7 +49,7 @@
         </td>
       </tr>
       {% else %}
-      <tr><td colspan="5">등록된 미인정결석 학생이 없습니다.</td></tr>
+      <tr><td colspan="5" class="empty-state">등록된 미인정결석 학생이 없습니다. 결석이 생기면 위에서 학생과 시작일을 등록해 주세요.</td></tr>
       {% endfor %}
     </tbody>
   </table>
@@ -69,7 +69,7 @@
         <td><a class="btn btn-secondary" href="{{ url_for('homeroom_referral_detail', referral_id=row.id) }}">보기</a></td>
       </tr>
       {% else %}
-      <tr><td colspan="5">제출한 상담의뢰서가 없습니다.</td></tr>
+      <tr><td colspan="5" class="empty-state">제출한 상담의뢰서가 없습니다. 상담이 필요한 학생은 위의 상담의뢰서 작성으로 보내 주세요.</td></tr>
       {% endfor %}
     </tbody>
   </table>

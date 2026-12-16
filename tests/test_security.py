@@ -71,3 +71,15 @@ def test_quick_log_from_home(unlocked, app_module):
     assert resp.status_code == 302
     row = sqlite3.connect(app_module.DB_PATH).execute("SELECT summary, class_name_at FROM counsel_logs").fetchone()
     assert row == ("진로 고민", "1-1")
+
+
+def test_log_form_server_errors_keep_input(unlocked):
+    resp = unlocked.post("/logs/new", data={"date": "2026-03-05", "summary": "", "detail": "적어 둔 내용", "duration_minutes": "abc", "_csrf": unlocked.csrf})
+    html = resp.get_data(as_text=True)
+    assert resp.status_code == 200
+    assert "data-server-errors" in html and "student_id" in html and "duration_minutes" in html
+    import html as html_lib
+    import json
+    import re
+    posted = json.loads(html_lib.unescape(re.search(r'data-posted="([^"]*)"', html).group(1)))
+    assert posted["detail"] == "적어 둔 내용"  # 입력한 내용이 사라지지 않음

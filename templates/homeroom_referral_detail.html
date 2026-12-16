@@ -25,10 +25,10 @@
       <tr><th>최근 성적/학업수준</th><td>{{ referral.recent_grade_level or '-' }}</td></tr>
       <tr><th>학생 특성</th><td>{{ concern_list | join(', ') if concern_list else '-' }}</td></tr>
       <tr><th>가족형태</th><td>{{ family_list | join(', ') if family_list else '-' }}</td></tr>
-      <tr><th>의뢰사유</th><td style="white-space:pre-wrap;">{{ referral.request_reason or '-' }}</td></tr>
-      <tr><th>행동특성</th><td style="white-space:pre-wrap;">{{ referral.behavior_traits or '-' }}</td></tr>
-      <tr><th>과거사항</th><td style="white-space:pre-wrap;">{{ referral.past_history or '-' }}</td></tr>
-      <tr><th>상담 참고사항</th><td style="white-space:pre-wrap;">{{ referral.counseling_notes or '-' }}</td></tr>
+      <tr><th>의뢰사유</th><td class="pre-wrap">{{ referral.request_reason or '-' }}</td></tr>
+      <tr><th>행동특성</th><td class="pre-wrap">{{ referral.behavior_traits or '-' }}</td></tr>
+      <tr><th>과거사항</th><td class="pre-wrap">{{ referral.past_history or '-' }}</td></tr>
+      <tr><th>상담 참고사항</th><td class="pre-wrap">{{ referral.counseling_notes or '-' }}</td></tr>
       <tr><th>학부모 동의</th><td>{{ '동의' if referral.parent_consent else '미동의' }} / {{ referral.parent_name or '-' }} / {{ referral.consent_date or '-' }}</td></tr>
       <tr><th>제출일</th><td>{{ referral.created_at or '-' }}</td></tr>
     </tbody>

@@ -29,13 +29,13 @@
         <td><a class="btn btn-secondary" href="{{ url_for('log_confirmation', log_id=row.id) }}" target="_blank">출력</a></td>
       </tr>
       {% else %}
-      <tr><td colspan="6">상담일지가 없습니다.</td></tr>
+      <tr><td colspan="6" class="empty-state">{% if q %}"{{ q }}"에 맞는 상담일지가 없습니다. 다른 이름이나 날짜로 찾아보세요.{% else %}아직 상담일지가 없습니다. <a href="{{ url_for('new_log') }}">상담일지 쓰기</a>로 첫 기록을 남겨 보세요.{% endif %}</td></tr>
       {% endfor %}
     </tbody>
   </table>
 
   <div class="page-intro" style="margin-top:.7rem;align-items:center;">
-    <p class="muted" style="margin:0;">총 {{ total_count }}건 · {{ page }} / {{ total_pages }} 페이지 (페이지당 {{ page_size }}건)</p>
+    <p class="muted m-0">총 {{ total_count }}건 · {{ page }} / {{ total_pages }} 페이지 (페이지당 {{ page_size }}건)</p>
     <div class="button-row" style="gap:.35rem;">
       {% if page > 1 %}
       <a class="btn btn-secondary" href="{{ url_for('logs_list', q=q, page=page-1) }}">이전</a>

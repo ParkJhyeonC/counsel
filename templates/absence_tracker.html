@@ -60,7 +60,7 @@
         <td>{{ item.row.grade or '-' }}학년 {{ item.row.class_no or item.row.class_name or '-' }}반 {{ item.row.student_name }}</td>
         <td class="absence-date-cell">{{ item.row.start_date }}</td>
         <td>
-          <span class="absence-count" style="background: rgba(220, 38, 38, {{ 0.12 + item.danger_ratio * 0.55 }}); border-color: rgba(185, 28, 28, {{ 0.2 + item.danger_ratio * 0.6 }});">
+          <span class="absence-count" style="background: rgba(176, 48, 42, {{ 0.12 + item.danger_ratio * 0.55 }}); border-color: rgba(122, 36, 32, {{ 0.2 + item.danger_ratio * 0.6 }});">
             {{ item.absence_days }}일
           </span>
         </td>
@@ -116,7 +116,7 @@
         </td>
       </tr>
       {% else %}
-      <tr><td colspan="7">등록된 대상이 없습니다.</td></tr>
+      <tr><td colspan="7" class="empty-state">진행 중인 미인정결석 학생이 없습니다. 위에서 학생과 시작일을 골라 등록하세요.</td></tr>
       {% endfor %}
     </tbody>
   </table>

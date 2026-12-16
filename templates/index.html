@@ -136,7 +136,7 @@
   <form method="post" action="{{ url_for('create_backup') }}">
     <button class="btn" type="submit">지금 백업 생성</button>
   </form>
-  <form method="post" action="{{ url_for('restore_backup') }}" enctype="multipart/form-data" style="margin-top:.6rem;" data-busy>
+  <form class="mt-2" method="post" action="{{ url_for('restore_backup') }}" enctype="multipart/form-data" data-busy>
     <label class="full">백업 불러오기 (.zip / .zip.enc)
       <input type="file" name="backup_file" accept=".zip,.enc,.zip.enc" required>
     </label>
@@ -154,7 +154,7 @@
         <td><a href="{{ url_for('download_backup', filename=backup.name) }}">다운로드</a></td>
       </tr>
       {% else %}
-      <tr><td colspan="2">생성된 백업 파일이 없습니다.</td></tr>
+      <tr><td colspan="2" class="empty-state">아직 백업이 없습니다. <b>지금 백업 생성</b>을 한 번 눌러 두세요.</td></tr>
       {% endfor %}
     </tbody>
   </table>

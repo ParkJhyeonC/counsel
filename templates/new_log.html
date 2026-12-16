@@ -11,7 +11,7 @@
   {% if prefill_schedule %}
   <p><strong>연결 일정:</strong> {{ prefill_schedule.schedule_date }} {{ prefill_schedule.schedule_time or '' }} - {{ prefill_schedule.title }}</p>
   {% endif %}
-  <form method="post" enctype="multipart/form-data" class="grid-form" id="log-form" data-draft="new_log" data-busy data-guard data-validate>
+  <form method="post" enctype="multipart/form-data" class="grid-form" id="log-form" data-draft="new_log" data-server-errors="{{ (g.field_errors or {}) | tojson | forceescape }}" data-posted="{{ (g.posted or {}) | tojson | forceescape }}" data-busy data-guard data-validate>
     <input type="hidden" name="schedule_id" value="{{ prefill_schedule.id if prefill_schedule else '' }}">
 
     <label>학년
@@ -29,7 +29,8 @@
     </label>
 
     <p class="form-hint full" id="student-filter-hint"></p>
-    <label class="full">학생
+    <div class="full field">
+      <label for="student-select">학생</label>
       <select name="student_id" id="student-select" required data-student-search>
         <option value="">선택하세요</option>
         {% for s in students %}
@@ -42,7 +43,7 @@
         </option>
         {% endfor %}
       </select>
-    </label>
+    </div>
 
     <label>상담일 <input type="date" name="date" value="{{ prefill_schedule.schedule_date if prefill_schedule else today_iso }}" required></label>
     <label>대분류

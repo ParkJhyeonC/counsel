@@ -27,7 +27,7 @@
           <form method="post" class="button-row">
             <input type="hidden" name="action" value="update">
             <input type="hidden" name="type_id" value="{{ ct.id }}">
-            <input name="name" value="{{ ct.name }}" required>
+            <input name="name" value="{{ ct.name }}" required aria-label="상담유형 이름: {{ ct.name }}">
             <button class="btn btn-secondary" type="submit">수정</button>
           </form>
         </td>
@@ -40,7 +40,7 @@
         </td>
       </tr>
       {% else %}
-      <tr><td colspan="3">등록된 상담유형이 없습니다.</td></tr>
+      <tr><td colspan="3" class="empty-state">상담유형이 없습니다. 위에서 진로·학업처럼 자주 쓰는 유형을 추가하세요.</td></tr>
       {% endfor %}
     </tbody>
   </table>

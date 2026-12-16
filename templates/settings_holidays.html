@@ -11,7 +11,7 @@
     <button class="btn" type="submit">저장</button>
   </form>
 
-  <form method="post" class="search-form" style="margin-top:.6rem;">
+  <form method="post" class="search-form mt-2">
     <input type="hidden" name="action" value="import_auto_holidays">
     <label>대한민국 공휴일 불러오기(연도)
       <input type="number" name="import_year" min="2000" max="2100" value="{{ import_year }}" required>
@@ -19,7 +19,7 @@
     <button class="btn btn-secondary" type="submit">불러오기</button>
   </form>
 
-  <div class="button-row" style="margin-top:.65rem;">
+  <div class="button-row mt-3">
     {% for h in temp_holiday_rows %}
     <form method="post" class="inline-form">
       <input type="hidden" name="action" value="delete_holiday">
@@ -27,7 +27,7 @@
       <button type="submit" class="btn btn-secondary">{{ h.holiday_date }} {{ h.name or '임시공휴일' }} 삭제</button>
     </form>
     {% else %}
-    <p class="muted">등록된 임시공휴일이 없습니다.</p>
+    <p class="empty-state">등록된 임시공휴일이 없습니다. 개교기념일·재량휴업일을 위에서 추가하면 달력과 결석 일수 계산에 반영됩니다.</p>
     {% endfor %}
   </div>
 </section>

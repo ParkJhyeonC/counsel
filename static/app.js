@@ -209,6 +209,66 @@
     var described = (el.getAttribute('aria-describedby') || '').split(' ').filter(function (x) { return x && x !== el.id + '-error'; });
     if (described.length) el.setAttribute('aria-describedby', described.join(' ')); else el.removeAttribute('aria-describedby');
   }
+  function markField(el, text) {
+    el.setAttribute('aria-invalid', 'true');
+    var p = document.createElement('p');
+    p.className = 'field-error';
+    p.id = el.id + '-error';
+    p.textContent = text;
+    (el.closest('label') || el).insertAdjacentElement(el.closest('label') ? 'beforeend' : 'afterend', p);
+    el.setAttribute('aria-describedby', ((el.getAttribute('aria-describedby') || '') + ' ' + p.id).trim());
+  }
+  function showSummary(form, n, bad) {
+    var box = document.createElement('div');
+    box.className = 'error-summary';
+    box.setAttribute('role', 'alert');
+    box.setAttribute('tabindex', '-1');
+    box.dataset.for = String(n);
+    box.innerHTML = '<strong>저장하지 못했습니다. ' + bad.length + '곳을 확인해 주세요.</strong><ul></ul>';
+    bad.forEach(function (b) {
+      var li = document.createElement('li');
+      var a = document.createElement('a');
+      a.href = '#' + b.el.id;
+      a.textContent = b.text;
+      a.addEventListener('click', function (ev) { ev.preventDefault(); b.el.focus(); });
+      li.appendChild(a);
+      box.querySelector('ul').appendChild(li);
+    });
+    form.parentNode.insertBefore(box, form);
+    box.focus();
+  }
+
+  /* 서버가 돌려보낸 칸별 오류와 입력값(data-server-errors, data-posted)을 화면에 다시 채운다 */
+  function applyServerErrors() {
+    document.querySelectorAll('form[data-server-errors]').forEach(function (form, n) {
+      var errors = {}, posted = {};
+      try { errors = JSON.parse(form.dataset.serverErrors || '{}'); posted = JSON.parse(form.dataset.posted || '{}'); } catch (e) { return; }
+      Object.keys(posted).forEach(function (name) {
+        var el = form.elements[name];
+        if (!el || el.type === 'file' || el.type === 'hidden' || !el.tagName) return;
+        if (el.tagName === 'SELECT' && !Array.prototype.some.call(el.options, function (o) { return o.value === posted[name]; })) return;
+        el.value = posted[name];
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      var bad = [];
+      Object.keys(errors).forEach(function (name, i) {
+        var el = form.elements[name];
+        if (!el || !el.tagName) return;
+        if (!el.id) el.id = 'srv' + n + '-' + i;
+        markField(el, errors[name]);
+        bad.push({ el: el, text: errors[name] });
+      });
+      // 화면에 나온 순서대로 보여 준다
+      bad.sort(function (x, y) { return x.el.compareDocumentPosition(y.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1; });
+      if (bad.length) {
+        document.querySelectorAll('.flashes li.flash-error').forEach(function (li) {
+          if (li.textContent.indexOf('저장하지 못했습니다') === 0) li.remove();
+        });
+        showSummary(form, 'srv' + n, bad);
+      }
+    });
+  }
+
   function initValidation() {
     document.querySelectorAll('form[data-validate]').forEach(function (form, n) {
       form.setAttribute('novalidate', '');
@@ -224,35 +284,13 @@
           var name = fieldLabel(el);
           var text = el.validity.valueMissing ? eulReul(name) + ' 입력해 주세요.' : name + ' 값을 확인해 주세요.';
           if (el.validity.valueMissing && el.tagName === 'SELECT') text = eulReul(name) + ' 골라 주세요.';
-          el.setAttribute('aria-invalid', 'true');
-          var p = document.createElement('p');
-          p.className = 'field-error';
-          p.id = el.id + '-error';
-          p.textContent = text;
-          (el.closest('label') || el).insertAdjacentElement(el.closest('label') ? 'beforeend' : 'afterend', p);
-          el.setAttribute('aria-describedby', ((el.getAttribute('aria-describedby') || '') + ' ' + p.id).trim());
+          markField(el, text);
           bad.push({ el: el, text: text });
         });
         if (!bad.length) return;
         e.preventDefault();
         e.stopImmediatePropagation();
-        var box = document.createElement('div');
-        box.className = 'error-summary';
-        box.setAttribute('role', 'alert');
-        box.setAttribute('tabindex', '-1');
-        box.dataset.for = String(n);
-        box.innerHTML = '<strong>저장하지 못했습니다. ' + bad.length + '곳을 확인해 주세요.</strong><ul></ul>';
-        bad.forEach(function (b) {
-          var li = document.createElement('li');
-          var a = document.createElement('a');
-          a.href = '#' + b.el.id;
-          a.textContent = b.text;
-          a.addEventListener('click', function (ev) { ev.preventDefault(); b.el.focus(); });
-          li.appendChild(a);
-          box.querySelector('ul').appendChild(li);
-        });
-        form.parentNode.insertBefore(box, form);
-        box.focus();
+        showSummary(form, n, bad);
       }, true);
       form.addEventListener('input', function (e) {
         if (e.target.getAttribute('aria-invalid') === 'true' && e.target.checkValidity()) clearError(e.target);
@@ -268,6 +306,7 @@
     initFlashes();
     initStudentSearch();
     initDrafts();
+    applyServerErrors();
     initForms();
   });
 })();

@@ -8,7 +8,7 @@
   <link rel="icon" href="{{ url_for('favicon') }}">
 </head>
 <body>
-  <main style="max-width: 520px; margin-top: 3rem;">
+  <main class="narrow-page">
     {% with messages = get_flashed_messages() %}
       {% if messages %}
         <ul class="flashes">

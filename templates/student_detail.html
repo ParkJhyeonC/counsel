@@ -5,7 +5,7 @@
   <p>학년/반: {{ student.grade or '-' }}학년 {{ student.class_no or student.class_name or '-' }}반 | 담임: {{ student.homeroom_teacher or '-' }} | 연락처: {{ student.phone or '-' }} | 보호자: {{ student.guardian_phone or '-' }}{% if student.school_year %} | {{ student.school_year }}학년도{% endif %}</p>
   {% if student.note %}<p>비고: {{ student.note }}</p>{% endif %}
 
-  <div class="button-row" style="margin-bottom:.8rem;">
+  <div class="button-row mb-3">
     <a class="btn" href="{{ url_for('new_log', student_id=student.id) }}">이 학생 상담일지 쓰기</a>
     {% if student.status != '재학' %}<span class="badge">{{ student.status }}</span>{% endif %}
   </div>
@@ -79,7 +79,7 @@
       <form method="post" action="{{ url_for('save_case_concept', student_id=student.id) }}">
         <label for="saved-case-concept" class="form-hint">저장된 사례개념화</label>
         <textarea id="saved-case-concept" name="case_concept" class="ai-textarea" rows="14" required>{{ case_concept.content if case_concept else '' }}</textarea>
-        <div class="button-row" style="margin-top:.55rem;">
+        <div class="button-row mt-2">
           <button class="btn" type="submit">사례개념화 저장</button>
           <button class="btn btn-secondary" type="button" id="copy-ai-to-saved">AI 결과 불러오기</button>
         </div>

@@ -17,14 +17,14 @@
       <option value="{{ s.id }}" data-grade="{{ s.grade or '' }}" data-class="{{ s.class_no or '' }}" {% if (prefill_schedule and prefill_schedule.student_id == s.id) or (requested_student_id == s.id) %}selected{% endif %}>{{ s.class_name or ((s.grade or '-') ~ '-' ~ (s.class_no or '-')) }} {{ s.name }} ({{ s.student_no }})</option>
       {% endfor %}
     </select>
-    <details class="sub-fold">
-      <summary>학년·반으로 좁히기</summary>
+    <div class="sub-fold">
+      <p class="sub-fold-title">학년·반으로 좁히기</p>
       <div class="two-col">
         <label>학년<select id="grade-filter"><option value="">전체</option>{% for grade in grades %}<option value="{{ grade }}" {% if prefill_schedule and prefill_schedule.grade == grade %}selected{% endif %}>{{ grade }}학년</option>{% endfor %}</select></label>
         <label>반<select id="class-filter"><option value="">전체</option></select></label>
       </div>
       <p class="form-hint" id="student-filter-hint"></p>
-    </details>
+    </div>
     <div class="two-col">
       <label>상담일 <input type="date" name="date" value="{{ prefill_schedule.schedule_date if prefill_schedule else today_iso }}" required></label>
       <label>교시·시간 <input name="counsel_period" value="{{ prefill_schedule.schedule_time if prefill_schedule else '' }}" placeholder="예: 3교시" list="slot-options"></label>
@@ -38,8 +38,8 @@
       <option value="전화상담">전화상담</option>
       <option value="사이버상담">사이버상담</option>
     </select>
-    <details class="sub-fold">
-      <summary>자세히 (NEIS 분류·소요시간)</summary>
+    <div class="sub-fold">
+      <p class="sub-fold-title">NEIS 분류·소요시간</p>
       <label>대분류
         <select name="main_category" id="main-category-select" required>
           <option value="상담" selected>상담</option>
@@ -49,7 +49,7 @@
       </label>
       <label>중분류 <select name="sub_category" id="sub-category-select" required></select></label>
       <label>소요시간(분) <input type="number" name="duration_minutes" min="1" step="1" placeholder="예: 40"></label>
-    </details>
+    </div>
   </section>
 
   <section class="editor-main stack-form" aria-labelledby="body-title">

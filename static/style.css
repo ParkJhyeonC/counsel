@@ -899,8 +899,8 @@ body.masked main .pii:hover, body.masked main td:hover { filter: blur(6px); }
 .editor .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; margin-top: .5rem; }
 .editor .two-col label { display: flex; flex-direction: column; gap: .25rem; font-size: .875rem; font-weight: 600; min-width: 0; }
 .editor .two-col input, .editor .two-col select { width: 100%; min-width: 0; }
-.sub-fold > summary { cursor: pointer; color: var(--primary); font-size: .875rem; }
-.sub-fold > label { display: flex; flex-direction: column; gap: .25rem; font-size: .875rem; font-weight: 600; margin-top: .5rem; }
+.sub-fold-title { margin: .75rem 0 0; color: var(--muted); font-size: .8rem; font-weight: 600; }
+.sub-fold > label, .sub-fold label { display: flex; flex-direction: column; gap: .25rem; font-size: .875rem; font-weight: 600; margin-top: .5rem; }
 .editor-main input, .editor-main textarea { width: 100%; }
 .editor-text { min-height: 360px; line-height: 1.7; padding: .875rem; resize: vertical; }
 .editor-files h3 { margin: 1.5rem 0 .25rem; }
@@ -974,3 +974,4 @@ a.slot-done:hover { text-decoration: underline; }
 /* 학생 기록 순서 전환 */
 .timeline-tools { display: flex; align-items: center; gap: .75rem; margin-bottom: .75rem; }
 .seg-sm a { min-height: 34px; padding: 0 .8rem; font-size: .9rem; }
+.sub-fold input, .sub-fold select { font-weight: 400; }

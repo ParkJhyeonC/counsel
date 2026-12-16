@@ -1,21 +1,28 @@
 from __future__ import annotations
 
+import json
 import os
 import re
+import secrets
+import shutil
+import socket
 import sqlite3
+import sys
+import threading
 import uuid
+import webbrowser
 import zipfile
-from urllib import error as url_error
-from urllib import request as url_request
-import json
-from io import BytesIO
 from calendar import Calendar, monthrange
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from io import BytesIO
 from pathlib import Path
 from typing import Any
+from urllib import error as url_error
+from urllib import request as url_request
 
 from flask import (
     Flask,
+    abort,
     flash,
     g,
     jsonify,
@@ -24,21 +31,44 @@ from flask import (
     request,
     send_file,
     send_from_directory,
+    session,
     url_for,
 )
-from werkzeug.utils import secure_filename
 from openpyxl import Workbook, load_workbook
+from werkzeug.security import check_password_hash, generate_password_hash
 
 BASE_DIR = Path(__file__).resolve().parent
-ALLOWED_EXTENSIONS = {"pdf", "png", "jpg", "jpeg", "doc", "docx", "hwp", "txt"}
+ALLOWED_EXTENSIONS = {"pdf", "png", "jpg", "jpeg", "doc", "docx", "hwp", "hwpx", "txt", "xlsx", "xls"}
 
 PROJECT_ROOT = BASE_DIR
 TEMPLATE_DIR = PROJECT_ROOT / "templates"
 STATIC_DIR = PROJECT_ROOT / "static"
-DB_PATH = PROJECT_ROOT / "data" / "counsel.db"
-UPLOAD_DIR = PROJECT_ROOT / "data" / "uploads"
-BACKUP_DIR = PROJECT_ROOT / "data" / "backups"
+# COUNSEL_DATA_DIR 환경변수로 데이터 폴더를 바꿀 수 있습니다(테스트, 다른 드라이브 보관 등).
+DATA_DIR = Path(os.environ.get("COUNSEL_DATA_DIR", str(PROJECT_ROOT / "data"))).resolve()
+DB_PATH = DATA_DIR / "counsel.db"
+UPLOAD_DIR = DATA_DIR / "uploads"
+BACKUP_DIR = DATA_DIR / "backups"
+SECRET_KEY_PATH = DATA_DIR / ".secret_key"
 MAX_BACKUP_FILES = 20
+
+DEFAULT_HOST = os.environ.get("COUNSEL_HOST", "127.0.0.1")
+DEFAULT_PORT = int(os.environ.get("COUNSEL_PORT", "5000"))
+
+SCHEDULE_STATUS_LABELS = {"planned": "예정", "done": "완료", "canceled": "취소"}
+MAIN_CATEGORIES = ["상담", "검사", "자문"]
+SUB_CATEGORIES = ["개인상담", "학부모상담", "집단상담"]
+MEDIA_TYPES = ["면담", "전화", "사이버"]
+PERIOD_SUGGESTIONS = ["1교시", "2교시", "3교시", "4교시", "5교시", "6교시", "7교시", "아침시간", "점심시간", "방과후"]
+DEFAULT_LOG_DEFAULTS = {
+    "main_category": "상담",
+    "sub_category": "개인상담",
+    "media_type": "면담",
+    "duration_minutes": "",
+}
+WEEKDAYS_KO = ["월", "화", "수", "목", "금", "토", "일"]
+
+# 로그인 없이 접근 가능한 엔드포인트
+PUBLIC_ENDPOINTS = {"login", "static"}
 
 
 def validate_project_layout() -> None:
@@ -56,6 +86,85 @@ def validate_project_layout() -> None:
         )
 
 
+def load_or_create_secret_key() -> str:
+    env_key = os.environ.get("SECRET_KEY", "").strip()
+    if env_key:
+        return env_key
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    if SECRET_KEY_PATH.exists():
+        key = SECRET_KEY_PATH.read_text(encoding="utf-8").strip()
+        if key:
+            return key
+    key = secrets.token_hex(32)
+    SECRET_KEY_PATH.write_text(key, encoding="utf-8")
+    return key
+
+
+def today() -> date:
+    return datetime.now().date()
+
+
+def now_iso() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def korean_date(value: str | date | None, with_weekday: bool = True) -> str:
+    if not value:
+        return ""
+    try:
+        d = value if isinstance(value, date) else date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return str(value)
+    text = f"{d.month}월 {d.day}일"
+    if d.year != today().year:
+        text = f"{d.year}년 {text}"
+    if with_weekday:
+        text += f" ({WEEKDAYS_KO[d.weekday()]})"
+    return text
+
+
+def relative_day(value: str | None) -> str:
+    if not value:
+        return ""
+    try:
+        d = date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return ""
+    diff = (d - today()).days
+    if diff == 0:
+        return "오늘"
+    if diff == 1:
+        return "내일"
+    if diff == -1:
+        return "어제"
+    if diff > 0:
+        return f"{diff}일 후"
+    return f"{-diff}일 전"
+
+
+def school_year_of(date_text: str) -> int:
+    """한국 학교 학년도: 3월~다음해 2월."""
+    d = date.fromisoformat(date_text[:10])
+    return d.year if d.month >= 3 else d.year - 1
+
+
+def safe_next_url(default: str) -> str:
+    target = request.values.get("next", "").strip()
+    if target.startswith("/") and not target.startswith("//"):
+        return target
+    return default
+
+
+def parse_iso_date(value: str) -> str | None:
+    value = (value or "").strip()
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value).isoformat()
+    except ValueError:
+        return None
+
+
 def create_app() -> Flask:
     validate_project_layout()
 
@@ -64,15 +173,47 @@ def create_app() -> Flask:
         template_folder=str(TEMPLATE_DIR),
         static_folder=str(STATIC_DIR),
     )
-    app.secret_key = os.environ.get("SECRET_KEY", "dev-secret-key")
+    app.secret_key = load_or_create_secret_key()
+    app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(hours=10)
+    app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
+    app.jinja_env.filters["kdate"] = korean_date
+    app.jinja_env.filters["relday"] = relative_day
 
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    init_db()
+
+    @app.context_processor
+    def inject_globals() -> dict[str, Any]:
+        return {
+            "csrf_token": get_csrf_token,
+            "password_enabled": bool(get_setting("app_password_hash")),
+            "status_labels": SCHEDULE_STATUS_LABELS,
+            "today_iso": today().isoformat(),
+        }
 
     @app.before_request
-    def before_request() -> None:
+    def before_request():
         g.db = get_db()
+
+        if request.endpoint not in PUBLIC_ENDPOINTS and get_setting("app_password_hash") and not session.get("authed"):
+            if request.path.startswith("/api/") or request.is_json:
+                return jsonify({"ok": False, "error": "로그인이 필요합니다."}), 401
+            return redirect(url_for("login", next=request.full_path if request.query_string else request.path))
+
+        if request.method == "POST" and not app.config.get("CSRF_DISABLED"):
+            token = request.form.get("_csrf") or request.headers.get("X-CSRF-Token", "")
+            expected = session.get("_csrf", "")
+            if not token or not expected or not secrets.compare_digest(token, expected):
+                if request.is_json or request.path.startswith("/api/"):
+                    return jsonify({"ok": False, "error": "보안 토큰이 만료되었습니다. 페이지를 새로고침해 주세요."}), 400
+                flash("보안 토큰이 만료되었습니다. 다시 시도해 주세요.", "error")
+                return redirect(request.referrer or url_for("index"))
+
+        if request.method == "GET" and request.endpoint not in PUBLIC_ENDPOINTS:
+            maybe_daily_backup()
+        return None
 
     @app.teardown_request
     def teardown_request(exception: Exception | None) -> None:
@@ -80,88 +221,196 @@ def create_app() -> Flask:
         if db is not None:
             db.close()
 
+    # ------------------------------------------------------------------ 로그인
+    @app.route("/login", methods=["GET", "POST"])
+    def login():
+        pw_hash = get_setting("app_password_hash")
+        if not pw_hash:
+            return redirect(url_for("index"))
+        if request.method == "POST":
+            if check_password_hash(pw_hash, request.form.get("password", "")):
+                session.clear()
+                session.permanent = True
+                session["authed"] = True
+                return redirect(safe_next_url(url_for("index")))
+            flash("비밀번호가 맞지 않습니다.", "error")
+        return render_template("login.html")
+
+    @app.route("/logout", methods=["POST"])
+    def logout():
+        session.clear()
+        flash("잠금 처리했습니다.")
+        return redirect(url_for("login"))
+
+    # ------------------------------------------------------------------ 홈(오늘)
     @app.route("/")
     def index() -> str:
-        students = query_db(
-            "SELECT id, student_no, name, class_name FROM students ORDER BY class_name, name"
-        )
+        t = today()
+        today_iso = t.isoformat()
+        week_start = (t - timedelta(days=t.weekday())).isoformat()
+        month_start = t.replace(day=1).isoformat()
+
         students_count = query_db("SELECT COUNT(*) AS count FROM students", one=True)["count"]
         logs_count = query_db("SELECT COUNT(*) AS count FROM counsel_logs", one=True)["count"]
+        week_count = query_db("SELECT COUNT(*) AS c FROM counsel_logs WHERE date >= ? AND date <= ?", (week_start, today_iso), one=True)["c"]
+        month_count = query_db("SELECT COUNT(*) AS c FROM counsel_logs WHERE date >= ? AND date <= ?", (month_start, today_iso), one=True)["c"]
+
+        schedule_select = """
+            SELECT c.id, c.schedule_date, c.schedule_time, c.title, c.note, c.status,
+                   s.id AS student_id, s.name AS student_name, s.grade, s.class_no
+            FROM counsel_schedules c
+            LEFT JOIN students s ON s.id = c.student_id
+        """
+        today_schedules = query_db(
+            schedule_select + " WHERE c.schedule_date = ? AND c.status != 'canceled' ORDER BY c.status DESC, c.schedule_time, c.id",
+            (today_iso,),
+        )
+        overdue_schedules = query_db(
+            schedule_select + " WHERE c.status = 'planned' AND c.schedule_date < ? ORDER BY c.schedule_date DESC, c.id DESC LIMIT 30",
+            (today_iso,),
+        )
+        upcoming_schedules = query_db(
+            schedule_select + " WHERE c.status = 'planned' AND c.schedule_date > ? AND c.schedule_date <= ? ORDER BY c.schedule_date, c.schedule_time, c.id",
+            (today_iso, (t + timedelta(days=7)).isoformat()),
+        )
         latest_logs = query_db(
             """
-            SELECT l.id, l.date, l.type, s.name AS student_name, l.summary
+            SELECT l.id, l.date, l.type, l.summary, s.id AS student_id, s.name AS student_name, s.grade, s.class_no
             FROM counsel_logs l
             JOIN students s ON s.id = l.student_id
             ORDER BY l.date DESC, l.created_at DESC
-            LIMIT 10
+            LIMIT 8
             """
         )
-        upcoming_schedules = query_db(
-            """
-            SELECT c.id, c.schedule_date, c.schedule_time, c.title, c.status, s.name AS student_name
-            FROM counsel_schedules c
-            LEFT JOIN students s ON s.id = c.student_id
-            WHERE c.status = 'planned' AND c.schedule_date >= ?
-            ORDER BY c.schedule_date ASC, c.schedule_time ASC, c.id ASC
-            LIMIT 7
-            """,
-            (datetime.now().date().isoformat(),),
-        )
-        backup_files = list_backup_files()
+        backups = list_backup_files()
         return render_template(
             "index.html",
-            students=students,
+            today_label=korean_date(t),
             students_count=students_count,
             logs_count=logs_count,
-            latest_logs=latest_logs,
+            week_count=week_count,
+            month_count=month_count,
+            today_schedules=today_schedules,
+            overdue_schedules=overdue_schedules,
             upcoming_schedules=upcoming_schedules,
-            backup_files=backup_files,
-            upcoming_count=len(upcoming_schedules),
-            backup_count=len(backup_files),
+            latest_logs=latest_logs,
+            counsel_types=get_counsel_types(),
+            last_backup=backups[0].name if backups else None,
+        )
+
+    # ------------------------------------------------------------------ 학생 검색 API
+    @app.route("/api/students")
+    def api_students():
+        rows = query_db(
+            """
+            SELECT s.id, s.student_no, s.name, s.grade, s.class_no, s.class_name,
+                   MAX(l.date) AS last_date, COUNT(l.id) AS log_count
+            FROM students s
+            LEFT JOIN counsel_logs l ON l.student_id = s.id
+            GROUP BY s.id
+            ORDER BY s.grade, CAST(s.class_no AS INTEGER), s.student_no
+            """
+        )
+        return jsonify(
+            [
+                {
+                    "id": r["id"],
+                    "no": r["student_no"],
+                    "name": r["name"],
+                    "grade": r["grade"] or "",
+                    "class_no": r["class_no"] or "",
+                    "label": student_label(r),
+                    "last_date": r["last_date"] or "",
+                    "log_count": r["log_count"],
+                }
+                for r in rows
+            ]
+        )
+
+    # ------------------------------------------------------------------ 설정/백업
+    @app.route("/settings", methods=["GET", "POST"])
+    def settings() -> str:
+        if request.method == "POST":
+            action = request.form.get("action", "")
+            current_hash = get_setting("app_password_hash")
+            if action in {"set_password", "clear_password"}:
+                if current_hash and not check_password_hash(current_hash, request.form.get("current_password", "")):
+                    flash("현재 비밀번호가 맞지 않습니다.", "error")
+                    return redirect(url_for("settings"))
+                if action == "set_password":
+                    new_pw = request.form.get("new_password", "")
+                    if len(new_pw) < 4:
+                        flash("비밀번호는 4자 이상으로 정해 주세요.", "error")
+                        return redirect(url_for("settings"))
+                    if new_pw != request.form.get("new_password_confirm", ""):
+                        flash("새 비밀번호 확인이 일치하지 않습니다.", "error")
+                        return redirect(url_for("settings"))
+                    set_setting("app_password_hash", generate_password_hash(new_pw))
+                    session["authed"] = True
+                    session.permanent = True
+                    flash("접속 비밀번호를 설정했습니다. 10시간 동안 사용이 없으면 다시 물어봅니다.")
+                else:
+                    delete_setting("app_password_hash")
+                    flash("접속 비밀번호를 해제했습니다.")
+            elif action == "backup_dir":
+                extra = request.form.get("backup_extra_dir", "").strip()
+                if extra and not Path(extra).is_dir():
+                    flash("해당 폴더를 찾을 수 없습니다. 경로를 확인해 주세요.", "error")
+                else:
+                    if extra:
+                        set_setting("backup_extra_dir", extra)
+                        flash("백업 복사 폴더를 저장했습니다. 다음 백업부터 이 폴더에도 복사됩니다.")
+                    else:
+                        delete_setting("backup_extra_dir")
+                        flash("백업 복사 폴더 설정을 지웠습니다.")
+            return redirect(url_for("settings"))
+
+        return render_template(
+            "settings.html",
+            backup_files=list_backup_files(),
+            backup_extra_dir=get_setting("backup_extra_dir") or "",
+            data_dir=str(DATA_DIR),
         )
 
     @app.route("/backup/create", methods=["POST"])
-    def create_backup() -> str:
+    def create_backup():
         backup_name = create_backup_archive(trigger="manual")
         flash(f"백업 파일을 생성했습니다: {backup_name}")
-        return redirect(url_for("index"))
+        return redirect(safe_next_url(url_for("settings")))
 
     @app.route("/backup/download/<path:filename>")
     def download_backup(filename: str):
         return send_from_directory(BACKUP_DIR, filename, as_attachment=True)
 
+    # ------------------------------------------------------------------ AI
+    @app.route("/students/<int:student_id>/ai/preview")
+    def ai_case_preview(student_id: int):
+        student = get_student(student_id)
+        if student is None:
+            return jsonify({"ok": False, "error": "학생을 찾을 수 없습니다."}), 404
+        context = build_ai_context_for_student(student)
+        if context is None:
+            return jsonify({"ok": False, "error": "이 학생의 상담일지가 없습니다."}), 400
+        return jsonify({"ok": True, "result": context})
+
     @app.route("/students/<int:student_id>/ai/case-conceptualization", methods=["POST"])
     def ai_case_conceptualization(student_id: int):
-        student = query_db(
-            "SELECT id, student_no, name, class_name FROM students WHERE id = ?",
-            (student_id,),
-            one=True,
-        )
+        student = get_student(student_id)
         if student is None:
             return jsonify({"ok": False, "error": "학생을 찾을 수 없습니다."}), 404
 
         api_key = get_configured_openai_api_key()
         if not api_key:
-            return jsonify({"ok": False, "error": "활성화된 OpenAI API 키가 없습니다. AI 설정에서 키를 등록하세요."}), 503
+            return jsonify({"ok": False, "error": "활성화된 OpenAI API 키가 없습니다. 설정 > AI 설정에서 키를 등록하세요."}), 503
 
-        log_rows = query_db(
-            """
-            SELECT date, type, summary, detail, action_plan, next_date
-            FROM counsel_logs
-            WHERE student_id = ?
-            ORDER BY date ASC, created_at ASC
-            """,
-            (student_id,),
-        )
-        if not log_rows:
+        case_context = build_ai_context_for_student(student)
+        if case_context is None:
             return jsonify({"ok": False, "error": "이 학생의 상담일지가 없어 사례개념화를 생성할 수 없습니다."}), 400
-
-        student_label = f"{student['class_name'] or '-'} {student['name']}({student['student_no']})"
-        case_context = build_case_context_from_logs(student_label, log_rows)
 
         system_prompt = (
             "당신은 한국 고등학교 상담교사를 돕는 상담 수퍼바이저다. "
             "제공된 학생의 누적 상담기록을 종합하여 사례개념화 초안을 한국어로 작성하라. "
+            "개인정보 보호를 위해 이름은 [학생], [다른학생], [교사]처럼 가려져 있으니 추측하지 마라. "
             "출력은 반드시 다음 항목 순서를 지켜라: "
             "1) 핵심문제 2) 경과요약(시간흐름) 3) 유지요인(개인/가정/학교/또래) "
             "4) 보호요인 5) 개입가설 6) 다음회기 질문(3개) 7) 단기개입계획(1~2주)."
@@ -177,33 +426,23 @@ def create_app() -> Flask:
         except RuntimeError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 502
 
-
     @app.route("/settings/ai", methods=["GET", "POST"])
     def ai_settings() -> str:
         if request.method == "POST":
             action = request.form.get("action", "save").strip()
             if action == "clear":
-                execute_db("DELETE FROM app_settings WHERE key = ?", ("openai_api_key",))
+                delete_setting("openai_api_key")
                 flash("OpenAI API 키를 삭제했습니다.")
             else:
                 api_key = request.form.get("api_key", "").strip()
                 if not api_key:
-                    flash("API 키를 입력해주세요.")
+                    flash("API 키를 입력해주세요.", "error")
                     return redirect(url_for("ai_settings"))
-
-                execute_db(
-                    """
-                    INSERT INTO app_settings(key, value)
-                    VALUES (?, ?)
-                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
-                    """,
-                    ("openai_api_key", api_key),
-                )
+                set_setting("openai_api_key", api_key)
                 flash("OpenAI API 키를 저장했습니다.")
             return redirect(url_for("ai_settings"))
 
-        row = query_db("SELECT value FROM app_settings WHERE key = ?", ("openai_api_key",), one=True)
-        stored_key = (row["value"] if row else "").strip()
+        stored_key = (get_setting("openai_api_key") or "").strip()
         key_masked = f"{'*' * max(len(stored_key) - 4, 0)}{stored_key[-4:]}" if stored_key else ""
         has_env_key = bool(os.environ.get("OPENAI_API_KEY", "").strip())
         active_source = "웹앱 저장값" if stored_key else ("환경변수" if has_env_key else "없음")
@@ -226,7 +465,7 @@ def create_app() -> Flask:
         except RuntimeError as exc:
             return jsonify({"ok": False, "message": str(exc)}), 200
 
-
+    # ------------------------------------------------------------------ 상담유형
     @app.route("/settings/counsel-types", methods=["GET", "POST"])
     def counsel_types_settings() -> str:
         if request.method == "POST":
@@ -234,24 +473,39 @@ def create_app() -> Flask:
             if action == "add":
                 name = request.form.get("name", "").strip()
                 if not name:
-                    flash("추가할 상담유형 이름을 입력해 주세요.")
+                    flash("추가할 상담유형 이름을 입력해 주세요.", "error")
                 else:
                     try:
                         execute_db("INSERT INTO counsel_types(name, sort_order) VALUES(?, ?)", (name, get_next_counsel_type_order()))
                         flash("상담유형을 추가했습니다.")
                     except sqlite3.IntegrityError:
-                        flash("이미 존재하는 상담유형입니다.")
+                        flash("이미 존재하는 상담유형입니다.", "error")
             elif action == "update":
                 type_id = request.form.get("type_id", "").strip()
                 name = request.form.get("name", "").strip()
-                if type_id.isdigit() and name:
+                row = query_db("SELECT name FROM counsel_types WHERE id = ?", (int(type_id),), one=True) if type_id.isdigit() else None
+                if row and name:
                     try:
                         execute_db("UPDATE counsel_types SET name = ? WHERE id = ?", (name, int(type_id)))
-                        flash("상담유형을 수정했습니다.")
+                        # 기존 상담일지의 유형명도 함께 변경
+                        execute_db("UPDATE counsel_logs SET type = ? WHERE type = ?", (name, row["name"]))
+                        flash("상담유형을 수정했습니다. 기존 상담일지의 유형명도 함께 바뀌었습니다.")
                     except sqlite3.IntegrityError:
-                        flash("이미 존재하는 상담유형입니다.")
+                        flash("이미 존재하는 상담유형입니다.", "error")
                 else:
-                    flash("수정할 상담유형 정보를 확인해 주세요.")
+                    flash("수정할 상담유형 정보를 확인해 주세요.", "error")
+            elif action == "move":
+                type_id = request.form.get("type_id", "").strip()
+                direction = request.form.get("direction", "")
+                types = list(get_counsel_types())
+                ids = [t["id"] for t in types]
+                if type_id.isdigit() and int(type_id) in ids:
+                    idx = ids.index(int(type_id))
+                    swap = idx - 1 if direction == "up" else idx + 1
+                    if 0 <= swap < len(ids):
+                        ids[idx], ids[swap] = ids[swap], ids[idx]
+                        for order, tid in enumerate(ids, start=1):
+                            execute_db("UPDATE counsel_types SET sort_order = ? WHERE id = ?", (order, tid))
             elif action == "delete":
                 type_id = request.form.get("type_id", "").strip()
                 if type_id.isdigit():
@@ -259,23 +513,30 @@ def create_app() -> Flask:
                     if row is not None:
                         used = query_db("SELECT COUNT(*) AS cnt FROM counsel_logs WHERE type = ?", (row["name"],), one=True)
                         if used and used["cnt"] > 0:
-                            flash("이미 사용된 상담유형은 삭제할 수 없습니다.")
+                            flash(f"이미 {used['cnt']}건의 상담일지에서 사용 중이라 삭제할 수 없습니다. 이름을 바꾸는 것은 가능합니다.", "error")
                         else:
                             execute_db("DELETE FROM counsel_types WHERE id = ?", (int(type_id),))
                             flash("상담유형을 삭제했습니다.")
                 else:
-                    flash("삭제할 상담유형을 찾을 수 없습니다.")
+                    flash("삭제할 상담유형을 찾을 수 없습니다.", "error")
             return redirect(url_for("counsel_types_settings"))
 
-        counsel_types = get_counsel_types()
+        counsel_types = query_db(
+            """
+            SELECT t.id, t.name, t.sort_order, COUNT(l.id) AS used
+            FROM counsel_types t LEFT JOIN counsel_logs l ON l.type = t.name
+            GROUP BY t.id ORDER BY t.sort_order, t.id
+            """
+        )
         return render_template("counsel_types.html", counsel_types=counsel_types)
 
-
+    # ------------------------------------------------------------------ 통계
     @app.route("/stats")
     def stats() -> str:
-        selected_year = request.args.get("year", str(datetime.now().year)).strip()
+        selected_year = request.args.get("year", str(today().year)).strip()
         if not selected_year.isdigit():
-            selected_year = str(datetime.now().year)
+            selected_year = str(today().year)
+        selected_month = request.args.get("month", f"{today().month:02d}").strip()
 
         monthly_rows = query_db(
             """
@@ -291,7 +552,7 @@ def create_app() -> Flask:
         monthly_stats = []
         for month in range(1, 13):
             key = f"{selected_year}-{month:02d}"
-            monthly_stats.append({"month": key, "count": monthly_map.get(key, 0)})
+            monthly_stats.append({"month": key, "label": f"{month}월", "count": monthly_map.get(key, 0)})
 
         yearly_stats = query_db(
             """
@@ -301,6 +562,14 @@ def create_app() -> Flask:
             ORDER BY year DESC
             """
         )
+        type_stats = query_db(
+            """
+            SELECT type, COUNT(*) AS count FROM counsel_logs
+            WHERE substr(date, 1, 4) = ?
+            GROUP BY type ORDER BY count DESC
+            """,
+            (selected_year,),
+        )
 
         total_count = query_db("SELECT COUNT(*) AS count FROM counsel_logs", one=True)["count"]
         selected_year_count = sum(row["count"] for row in monthly_stats)
@@ -308,21 +577,23 @@ def create_app() -> Flask:
         return render_template(
             "stats.html",
             selected_year=selected_year,
+            selected_month=selected_month,
             monthly_stats=monthly_stats,
             yearly_stats=yearly_stats,
+            type_stats=type_stats,
             total_count=total_count,
             selected_year_count=selected_year_count,
         )
 
     @app.route("/stats/neis-monthly-export")
     def stats_neis_monthly_export():
-        selected_year = request.args.get("year", str(datetime.now().year)).strip()
+        selected_year = request.args.get("year", str(today().year)).strip()
         selected_month = request.args.get("month", "").strip()
 
         if not selected_year.isdigit():
-            selected_year = str(datetime.now().year)
+            selected_year = str(today().year)
         if not selected_month.isdigit() or not (1 <= int(selected_month) <= 12):
-            flash("월을 선택해 주세요.")
+            flash("월을 선택해 주세요.", "error")
             return redirect(url_for("stats", year=selected_year))
 
         month_int = int(selected_month)
@@ -332,7 +603,7 @@ def create_app() -> Flask:
             """
             SELECT l.id, l.date, l.type, l.summary, l.detail, l.duration_minutes,
                    l.main_category, l.sub_category, l.media_type,
-                   s.student_no, s.grade
+                   s.student_no, s.grade, s.gender
             FROM counsel_logs l
             JOIN students s ON s.id = l.student_id
             WHERE substr(l.date, 1, 7) = ?
@@ -362,10 +633,10 @@ def create_app() -> Flask:
                 row["sub_category"] or "개인상담",
                 row["type"] or "",
                 1,
-                selected_year,
+                str(school_year_of(row["date"])),
                 (row["date"] or "").replace("-", ""),
                 row["grade"] or "",
-                "",
+                row["gender"] or "",
                 row["summary"] or "",
                 row["detail"] or row["summary"] or "",
                 hour,
@@ -396,9 +667,9 @@ def create_app() -> Flask:
 
     @app.route("/stats/annual-ledger")
     def stats_annual_ledger() -> str:
-        selected_year = request.args.get("year", str(datetime.now().year)).strip()
+        selected_year = request.args.get("year", str(today().year)).strip()
         if not selected_year.isdigit():
-            selected_year = str(datetime.now().year)
+            selected_year = str(today().year)
 
         rows = query_db(
             """
@@ -420,14 +691,14 @@ def create_app() -> Flask:
             printed_at=datetime.now().strftime("%Y-%m-%d %H:%M"),
         )
 
-
+    # ------------------------------------------------------------------ 일정
     @app.route("/schedule", methods=["GET", "POST"])
     def schedule() -> str:
         requested_date = request.args.get("date", "").strip()
         try:
-            selected_date_obj = date.fromisoformat(requested_date) if requested_date else datetime.now().date()
+            selected_date_obj = date.fromisoformat(requested_date) if requested_date else today()
         except ValueError:
-            selected_date_obj = datetime.now().date()
+            selected_date_obj = today()
         selected_date = selected_date_obj.isoformat()
 
         month_param = request.args.get("month", "").strip()
@@ -436,6 +707,7 @@ def create_app() -> Flask:
                 year, month = month_param.split("-")
                 calendar_year = int(year)
                 calendar_month = int(month)
+                date(calendar_year, calendar_month, 1)
             else:
                 calendar_year = selected_date_obj.year
                 calendar_month = selected_date_obj.month
@@ -448,9 +720,6 @@ def create_app() -> Flask:
         prev_month = date(calendar_year - 1, 12, 1) if calendar_month == 1 else date(calendar_year, calendar_month - 1, 1)
         next_month = date(calendar_year + 1, 1, 1) if calendar_month == 12 else date(calendar_year, calendar_month + 1, 1)
 
-        student_rows = query_db("SELECT id, student_no, name, grade, class_no, class_name FROM students ORDER BY grade, class_no, name")
-        grades, grade_class_map = get_grade_class_filters(student_rows)
-        counsel_types = get_counsel_types()
         edit_schedule_id = request.values.get("edit_id", "").strip()
         edit_schedule = None
         if edit_schedule_id.isdigit():
@@ -466,36 +735,26 @@ def create_app() -> Flask:
 
         if request.method == "POST":
             student_id = request.form.get("student_id", "").strip()
-            schedule_date = request.form.get("schedule_date", "").strip()
-            schedule_slot = request.form.get("schedule_slot", "").strip()
-            custom_slot = request.form.get("custom_slot", "").strip()
+            schedule_date = parse_iso_date(request.form.get("schedule_date", ""))
+            schedule_time = request.form.get("schedule_time", "").strip()
             title = request.form.get("title", "").strip()
             note = request.form.get("note", "").strip()
 
-            schedule_time = schedule_slot
-            if schedule_slot == "직접입력":
-                schedule_time = custom_slot
+            student_row = get_student(int(student_id)) if student_id.isdigit() else None
+            if not title and student_row:
+                title = "상담"
 
             if not schedule_date or not title:
-                flash("상담일과 일정 제목은 필수입니다.")
-            elif schedule_slot == "직접입력" and not custom_slot:
-                flash("직접입력을 선택한 경우 시간/교시를 입력해 주세요.")
+                flash("날짜와 일정 제목(또는 학생)은 필수입니다.", "error")
             else:
-                if edit_schedule and edit_schedule["status"] == "planned":
+                if edit_schedule:
                     execute_db(
                         """
                         UPDATE counsel_schedules
                         SET student_id = ?, schedule_date = ?, schedule_time = ?, title = ?, note = ?
                         WHERE id = ?
                         """,
-                        (
-                            student_id or None,
-                            schedule_date,
-                            schedule_time or None,
-                            title,
-                            note,
-                            edit_schedule["id"],
-                        ),
+                        (student_row["id"] if student_row else None, schedule_date, schedule_time or None, title, note, edit_schedule["id"]),
                     )
                     flash("상담 일정이 수정되었습니다.")
                 else:
@@ -504,16 +763,9 @@ def create_app() -> Flask:
                         INSERT INTO counsel_schedules(student_id, schedule_date, schedule_time, title, note, status, created_at)
                         VALUES (?, ?, ?, ?, ?, 'planned', ?)
                         """,
-                        (
-                            student_id or None,
-                            schedule_date,
-                            schedule_time or None,
-                            title,
-                            note,
-                            datetime.now().isoformat(timespec="seconds"),
-                        ),
+                        (student_row["id"] if student_row else None, schedule_date, schedule_time or None, title, note, now_iso()),
                     )
-                    flash("상담 일정이 등록되었습니다.")
+                    flash(f"{korean_date(schedule_date)} 일정이 등록되었습니다.")
                 return redirect(url_for("schedule", date=schedule_date, month=schedule_date[:7]))
 
         schedules_for_date = query_db(
@@ -534,19 +786,17 @@ def create_app() -> Flask:
                    s.name AS student_name
             FROM counsel_schedules c
             LEFT JOIN students s ON s.id = c.student_id
-            WHERE c.schedule_date BETWEEN ? AND ?
+            WHERE c.schedule_date BETWEEN ? AND ? AND c.status != 'canceled'
             ORDER BY c.schedule_date ASC, c.schedule_time ASC, c.id ASC
             """,
             (first_day_of_month.isoformat(), last_day_of_month.isoformat()),
         )
 
-        month_counts: dict[str, int] = {}
         schedules_by_date: dict[str, list[dict[str, Any]]] = {}
         for row in month_rows:
-            day_key = row["schedule_date"]
-            month_counts[day_key] = month_counts.get(day_key, 0) + 1
-            schedules_by_date.setdefault(day_key, []).append(dict(row))
+            schedules_by_date.setdefault(row["schedule_date"], []).append(dict(row))
 
+        today_iso = today().isoformat()
         cal = Calendar(firstweekday=0)
         calendar_weeks: list[list[dict[str, Any]]] = []
         for week_dates in cal.monthdatescalendar(calendar_year, calendar_month):
@@ -560,43 +810,51 @@ def create_app() -> Flask:
                         "day": day_obj.day,
                         "is_current_month": day_obj.month == calendar_month,
                         "is_selected": day_key == selected_date,
-                        "is_today": day_key == datetime.now().date().isoformat(),
+                        "is_today": day_key == today_iso,
+                        "is_weekend": day_obj.weekday() >= 5,
                         "schedules": day_schedules[:3],
                         "extra_count": max(0, len(day_schedules) - 3),
                     }
                 )
             calendar_weeks.append(week_items)
 
-        upcoming_schedules = query_db(
-            """
-            SELECT c.id, c.schedule_date, c.schedule_time, c.title, c.status,
-                   s.id AS student_id, s.name AS student_name, s.grade, s.class_no
-            FROM counsel_schedules c
-            LEFT JOIN students s ON s.id = c.student_id
-            WHERE c.status = 'planned' AND c.schedule_date >= ?
-            ORDER BY c.schedule_date ASC, c.schedule_time ASC, c.id ASC
-            LIMIT 20
-            """,
-            (datetime.now().date().isoformat(),),
-        )
+        prefill_student = None
+        if not edit_schedule and request.args.get("student_id", "").isdigit():
+            prefill_student = get_student(int(request.args["student_id"]))
 
         return render_template(
             "schedule.html",
-            students=student_rows,
             selected_date=selected_date,
+            selected_date_label=korean_date(selected_date),
             selected_month=first_day_of_month.strftime("%Y-%m"),
             month_title=first_day_of_month.strftime("%Y년 %m월"),
             prev_month=prev_month.strftime("%Y-%m"),
             next_month=next_month.strftime("%Y-%m"),
+            this_month=today().strftime("%Y-%m"),
             calendar_weeks=calendar_weeks,
             schedules_for_date=schedules_for_date,
-            month_counts=month_counts,
-            upcoming_schedules=upcoming_schedules,
             edit_schedule=edit_schedule,
-            grades=grades,
-            grade_class_map=grade_class_map,
+            prefill_student=prefill_student,
+            period_suggestions=PERIOD_SUGGESTIONS,
         )
 
+    @app.route("/schedule/<int:schedule_id>/status", methods=["POST"])
+    def schedule_set_status(schedule_id: int):
+        new_status = request.form.get("status", "")
+        if new_status not in SCHEDULE_STATUS_LABELS:
+            abort(400)
+        execute_db("UPDATE counsel_schedules SET status = ? WHERE id = ?", (new_status, schedule_id))
+        flash(f"일정을 '{SCHEDULE_STATUS_LABELS[new_status]}'(으)로 바꿨습니다.")
+        return redirect(safe_next_url(url_for("schedule")))
+
+    @app.route("/schedule/<int:schedule_id>/delete", methods=["POST"])
+    def schedule_delete(schedule_id: int):
+        execute_db("UPDATE counsel_logs SET schedule_id = NULL WHERE schedule_id = ?", (schedule_id,))
+        execute_db("DELETE FROM counsel_schedules WHERE id = ?", (schedule_id,))
+        flash("일정을 삭제했습니다.")
+        return redirect(safe_next_url(url_for("schedule")))
+
+    # ------------------------------------------------------------------ 학생
     @app.route("/students", methods=["GET", "POST"])
     def students() -> str:
         if request.method == "POST":
@@ -604,206 +862,250 @@ def create_app() -> Flask:
             if form_action == "import_excel":
                 excel_file = request.files.get("student_excel")
                 if not excel_file or excel_file.filename == "":
-                    flash("엑셀 파일을 선택해 주세요.")
+                    flash("엑셀 파일을 선택해 주세요.", "error")
                 else:
                     try:
-                        imported, skipped = import_students_from_excel(excel_file.stream)
-                        flash(f"엑셀 일괄등록 완료: {imported}건 반영, {skipped}건 건너뜀")
+                        result = import_students_from_excel(excel_file.stream)
+                        flash(
+                            f"명렬표 가져오기 완료: 새 학생 {result['inserted']}명, 정보 갱신 {result['updated']}명, "
+                            f"건너뜀 {result['skipped']}건"
+                        )
+                        if result["conflicts"]:
+                            shown = ", ".join(result["conflicts"][:5])
+                            more = f" 외 {len(result['conflicts']) - 5}건" if len(result["conflicts"]) > 5 else ""
+                            flash(
+                                f"같은 학번에 다른 이름이 이미 등록되어 있어 덮어쓰지 않았습니다: {shown}{more}. "
+                                "기존 학생의 상담기록을 보호하기 위한 조치입니다. 학생 페이지에서 학번을 정리한 뒤 다시 가져오세요.",
+                                "error",
+                            )
+                        if result["bad_sheets"]:
+                            flash(
+                                "시트 이름에서 학년-반을 읽지 못해 건너뛴 시트: " + ", ".join(result["bad_sheets"])
+                                + " (시트 이름을 '1-3' 형식으로 바꿔 주세요)",
+                                "error",
+                            )
                         return redirect(url_for("students"))
-                    except Exception as exc:
-                        flash(f"엑셀 처리 중 오류가 발생했습니다: {exc}")
+                    except Exception as exc:  # noqa: BLE001 - 사용자에게 원인을 보여주기 위함
+                        flash(f"엑셀 처리 중 오류가 발생했습니다: {exc}", "error")
             else:
                 student_no = request.form.get("student_no", "").strip()
                 name = request.form.get("name", "").strip()
                 grade = request.form.get("grade", "").strip()
                 class_no = request.form.get("class_no", "").strip()
-                class_name = request.form.get("class_name", "").strip() or (f"{grade}-{class_no}" if grade and class_no else "")
+                class_name = f"{grade}-{class_no}" if grade and class_no else ""
                 homeroom_teacher = request.form.get("homeroom_teacher", "").strip()
+                gender = request.form.get("gender", "").strip()
                 phone = request.form.get("phone", "").strip()
                 guardian_phone = request.form.get("guardian_phone", "").strip()
                 note = request.form.get("note", "").strip()
 
                 if not student_no or not name:
-                    flash("학번과 이름은 필수입니다.")
+                    flash("학번과 이름은 필수입니다.", "error")
                 else:
                     try:
-                        execute_db(
+                        new_id = execute_db(
                             """
-                            INSERT INTO students(student_no, name, grade, class_no, class_name, homeroom_teacher, phone, guardian_phone, note)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            INSERT INTO students(student_no, name, grade, class_no, class_name, homeroom_teacher, gender, phone, guardian_phone, note)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """,
-                            (student_no, name, grade or None, class_no or None, class_name or None, homeroom_teacher or None, phone, guardian_phone, note),
+                            (student_no, name, grade or None, class_no or None, class_name or None, homeroom_teacher or None, gender or None, phone, guardian_phone, note),
                         )
-                        flash("학생 정보가 저장되었습니다.")
+                        flash(f"{name} 학생을 등록했습니다.")
+                        if request.form.get("after") == "log":
+                            return redirect(url_for("new_log", student_id=new_id))
                         return redirect(url_for("students"))
                     except sqlite3.IntegrityError:
-                        flash("이미 등록된 학번입니다.")
+                        flash("이미 등록된 학번입니다.", "error")
 
         q = request.args.get("q", "").strip()
+        grade_f = request.args.get("grade", "").strip()
+        class_f = request.args.get("class_no", "").strip()
+        sort = request.args.get("sort", "class")
+
+        where = []
+        params: list[Any] = []
         if q:
-            student_rows = query_db(
-                """
-                SELECT id, student_no, name, grade, class_no, class_name, homeroom_teacher, phone, guardian_phone, note
-                FROM students
-                WHERE student_no LIKE ? OR name LIKE ? OR class_name LIKE ? OR grade LIKE ? OR class_no LIKE ? OR homeroom_teacher LIKE ?
-                ORDER BY grade, class_no, name
-                """,
-                (f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%"),
-            )
-        else:
-            student_rows = query_db(
-                """
-                SELECT id, student_no, name, grade, class_no, class_name, homeroom_teacher, phone, guardian_phone, note
-                FROM students
-                ORDER BY grade, class_no, name
-                """
-            )
-        grades, grade_class_map = get_grade_class_filters(student_rows)
-        return render_template("students.html", students=student_rows, q=q, grades=grades, grade_class_map=grade_class_map)
+            where.append("(s.student_no LIKE ? OR s.name LIKE ? OR s.class_name LIKE ? OR s.homeroom_teacher LIKE ?)")
+            params += [f"%{q}%"] * 4
+        if grade_f:
+            where.append("s.grade = ?")
+            params.append(grade_f)
+        if class_f:
+            where.append("s.class_no = ?")
+            params.append(class_f)
+        order = {
+            "recent": "last_date IS NULL, last_date DESC, s.name",
+            "count": "log_count DESC, s.name",
+        }.get(sort, "s.grade, CAST(s.class_no AS INTEGER), s.student_no")
+        student_rows = query_db(
+            f"""
+            SELECT s.id, s.student_no, s.name, s.grade, s.class_no, s.class_name, s.homeroom_teacher,
+                   MAX(l.date) AS last_date, COUNT(l.id) AS log_count
+            FROM students s
+            LEFT JOIN counsel_logs l ON l.student_id = s.id
+            {"WHERE " + " AND ".join(where) if where else ""}
+            GROUP BY s.id
+            ORDER BY {order}
+            """,
+            tuple(params),
+        )
+        all_rows = query_db("SELECT grade, class_no FROM students")
+        grades, grade_class_map = get_grade_class_filters(all_rows)
+        total_students = len(all_rows)
+        return render_template(
+            "students.html",
+            students=student_rows,
+            q=q,
+            grade_f=grade_f,
+            class_f=class_f,
+            sort=sort,
+            grades=grades,
+            grade_class_map=grade_class_map,
+            total_students=total_students,
+        )
+
+    # ------------------------------------------------------------------ 상담일지
+    @app.route("/logs/quick", methods=["POST"])
+    def quick_log():
+        student_id = request.form.get("student_id", "").strip()
+        summary = request.form.get("summary", "").strip()
+        log_type = request.form.get("type", "").strip()
+        detail = request.form.get("detail", "").strip()
+        student = get_student(int(student_id)) if student_id.isdigit() else None
+        if student is None or not summary or not log_type:
+            flash("학생, 상담유형, 한 줄 요약을 입력해 주세요.", "error")
+            return redirect(url_for("index"))
+        defaults = get_log_defaults()
+        duration = defaults.get("duration_minutes")
+        execute_db(
+            """
+            INSERT INTO counsel_logs(student_id, date, type, summary, detail, action_plan,
+                main_category, sub_category, media_type, counsel_period, duration_minutes, next_date, created_at)
+            VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, NULL, ?, NULL, ?)
+            """,
+            (
+                student["id"], today().isoformat(), log_type, summary, detail,
+                defaults["main_category"], defaults["sub_category"], defaults["media_type"],
+                int(duration) if str(duration).isdigit() else None, now_iso(),
+            ),
+        )
+        flash(f"{student['name']} 학생 상담을 기록했습니다.")
+        return redirect(url_for("index"))
 
     @app.route("/logs/new", methods=["GET", "POST"])
     def new_log() -> str:
-        student_rows = query_db("SELECT id, student_no, name, grade, class_no, class_name FROM students ORDER BY grade, class_no, name")
-        grades, grade_class_map = get_grade_class_filters(student_rows)
         schedule_id = request.values.get("schedule_id", "").strip()
-        counsel_types = get_counsel_types()
-
         prefill_schedule = None
         if schedule_id.isdigit():
             prefill_schedule = query_db(
                 """
-                SELECT c.id, c.schedule_date, c.schedule_time, c.title, c.note, c.status,
-                       s.id AS student_id, s.name AS student_name, s.grade, s.class_no, s.class_name
+                SELECT c.id, c.schedule_date, c.schedule_time, c.title, c.note, c.status, c.student_id
                 FROM counsel_schedules c
-                LEFT JOIN students s ON s.id = c.student_id
                 WHERE c.id = ?
                 """,
                 (int(schedule_id),),
                 one=True,
             )
 
+        defaults = get_log_defaults()
+        values: dict[str, Any] = {
+            "student_id": "",
+            "date": today().isoformat(),
+            "type": "",
+            "summary": "",
+            "detail": "",
+            "action_plan": "",
+            "main_category": defaults["main_category"],
+            "sub_category": defaults["sub_category"],
+            "media_type": defaults["media_type"],
+            "counsel_period": "",
+            "duration_minutes": defaults.get("duration_minutes") or "",
+            "next_date": "",
+        }
+        if prefill_schedule:
+            values.update(
+                {
+                    "student_id": prefill_schedule["student_id"] or "",
+                    "date": prefill_schedule["schedule_date"] if prefill_schedule["schedule_date"] <= today().isoformat() else today().isoformat(),
+                    "counsel_period": prefill_schedule["schedule_time"] or "",
+                    "detail": prefill_schedule["note"] or "",
+                }
+            )
+        for key in ("student_id", "type", "summary", "detail", "date"):
+            if request.args.get(key):
+                values[key] = request.args[key]
+        is_prefilled = bool(prefill_schedule) or any(request.args.get(k) for k in ("student_id", "summary", "detail"))
+
         if request.method == "POST":
-            student_id = request.form.get("student_id", "").strip()
-            date = request.form.get("date", "").strip()
-            log_type = request.form.get("type", "").strip()
-            summary = request.form.get("summary", "").strip()
-            detail = request.form.get("detail", "").strip()
-            action_plan = request.form.get("action_plan", "").strip()
-            main_category = request.form.get("main_category", "").strip() or "상담"
-            sub_category = request.form.get("sub_category", "").strip() or "개인상담"
-            media_type = request.form.get("media_type", "").strip() or "면담"
-            counsel_period = request.form.get("counsel_period", "").strip()
-            duration_minutes_raw = request.form.get("duration_minutes", "").strip()
-            next_date = request.form.get("next_date", "").strip()
-            linked_schedule_id = request.form.get("schedule_id", "").strip()
-
-            duration_minutes = None
-            if duration_minutes_raw:
-                try:
-                    duration_minutes = int(duration_minutes_raw)
-                    if duration_minutes <= 0:
-                        raise ValueError
-                except ValueError:
-                    flash("소요시간은 1 이상의 숫자(분)로 입력해 주세요.")
-                    return redirect(url_for("new_log", schedule_id=linked_schedule_id))
-
-            if not student_id or not date or not log_type or not summary:
-                flash("학생, 상담일, 상담유형, 상담요약은 필수입니다.")
+            values.update({k: request.form.get(k, "").strip() for k in values})
+            error = validate_log_form(values)
+            if error:
+                flash(error, "error")
+                is_prefilled = True
             else:
                 log_id = execute_db(
                     """
                     INSERT INTO counsel_logs(
                         student_id, date, type, summary, detail, action_plan,
                         main_category, sub_category, media_type,
-                        counsel_period, duration_minutes, next_date, created_at
+                        counsel_period, duration_minutes, next_date, schedule_id, created_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        student_id,
-                        date,
-                        log_type,
-                        summary,
-                        detail,
-                        action_plan,
-                        main_category,
-                        sub_category,
-                        media_type,
-                        counsel_period or None,
-                        duration_minutes,
-                        next_date or None,
-                        datetime.now().isoformat(timespec="seconds"),
+                        int(values["student_id"]),
+                        values["date"],
+                        values["type"],
+                        values["summary"],
+                        values["detail"],
+                        values["action_plan"],
+                        values["main_category"],
+                        values["sub_category"],
+                        values["media_type"],
+                        values["counsel_period"] or None,
+                        int(values["duration_minutes"]) if values["duration_minutes"] else None,
+                        values["next_date"] or None,
+                        prefill_schedule["id"] if prefill_schedule else None,
+                        now_iso(),
                     ),
                 )
+                save_attachments(log_id, request.files.getlist("attachments"))
+                set_log_defaults(values)
 
-                files = request.files.getlist("attachments")
-                for file in files:
-                    if not file or file.filename == "":
-                        continue
-                    if allowed_file(file.filename):
-                        original_name = file.filename
-                        ext = original_name.rsplit(".", 1)[1].lower()
-                        new_name = f"{uuid.uuid4().hex}.{ext}"
-                        save_path = UPLOAD_DIR / secure_filename(new_name)
-                        file.save(save_path)
-                        execute_db(
-                            """
-                            INSERT INTO attachments(log_id, file_path, original_name, created_at)
-                            VALUES (?, ?, ?, ?)
-                            """,
-                            (
-                                log_id,
-                                save_path.name,
-                                secure_filename(original_name),
-                                datetime.now().isoformat(timespec="seconds"),
-                            ),
-                        )
+                if prefill_schedule:
+                    execute_db("UPDATE counsel_schedules SET status = 'done' WHERE id = ?", (prefill_schedule["id"],))
 
-                if linked_schedule_id.isdigit():
-                    execute_db(
-                        """
-                        UPDATE counsel_schedules
-                        SET status = 'done'
-                        WHERE id = ?
-                        """,
-                        (int(linked_schedule_id),),
-                    )
-                    flash("연결된 상담 일정이 완료 처리되었습니다.")
+                sync_followup_schedule(log_id, int(values["student_id"]), None, values["next_date"] or None, values["summary"], values["action_plan"])
 
-                if next_date:
-                    execute_db(
-                        """
-                        INSERT INTO counsel_schedules(student_id, schedule_date, schedule_time, title, note, status, created_at)
-                        VALUES (?, ?, ?, ?, ?, 'planned', ?)
-                        """,
-                        (
-                            student_id,
-                            next_date,
-                            None,
-                            f"후속상담 - {summary}",
-                            action_plan,
-                            datetime.now().isoformat(timespec="seconds"),
-                        ),
-                    )
-                    flash("다음 상담일이 일정에 자동 등록되었습니다.")
-
-                flash("상담일지가 저장되었습니다.")
-                return redirect(url_for("student_detail", student_id=student_id))
+                student = get_student(int(values["student_id"]))
+                msg = f"{student['name']} 학생 상담일지를 저장했습니다."
+                if prefill_schedule:
+                    msg += " 연결된 일정은 완료 처리했습니다."
+                if values["next_date"]:
+                    msg += f" 다음 상담({korean_date(values['next_date'])})을 일정에 넣었습니다."
+                flash(msg)
+                if request.form.get("after") == "new":
+                    return redirect(url_for("new_log"))
+                return redirect(url_for("student_detail", student_id=values["student_id"]))
 
         return render_template(
             "new_log.html",
-            students=student_rows,
+            values=values,
             prefill_schedule=prefill_schedule,
-            grades=grades,
-            grade_class_map=grade_class_map,
-            counsel_types=counsel_types,
+            is_prefilled=is_prefilled,
+            counsel_types=get_counsel_types(),
+            main_categories=MAIN_CATEGORIES,
+            sub_categories=SUB_CATEGORIES,
+            media_types=MEDIA_TYPES,
+            period_suggestions=PERIOD_SUGGESTIONS,
         )
 
     @app.route("/logs/<int:log_id>/edit", methods=["GET", "POST"])
     def edit_log(log_id: int) -> str:
         log_row = query_db(
             """
-            SELECT id, student_id, date, type, summary, detail, action_plan, main_category, sub_category, media_type, counsel_period, duration_minutes, next_date
+            SELECT id, student_id, date, type, summary, detail, action_plan, main_category, sub_category,
+                   media_type, counsel_period, duration_minutes, next_date
             FROM counsel_logs
             WHERE id = ?
             """,
@@ -811,41 +1113,16 @@ def create_app() -> Flask:
             one=True,
         )
         if log_row is None:
-            flash("상담일지를 찾을 수 없습니다.")
+            flash("상담일지를 찾을 수 없습니다.", "error")
             return redirect(url_for("students"))
 
-        student_rows = query_db(
-            "SELECT id, student_no, name, grade, class_no, class_name FROM students ORDER BY grade, class_no, name"
-        )
-        counsel_types = get_counsel_types()
-        grades, grade_class_map = get_grade_class_filters(student_rows)
+        values = {k: ("" if log_row[k] is None else log_row[k]) for k in log_row.keys() if k != "id"}
 
         if request.method == "POST":
-            student_id = request.form.get("student_id", "").strip()
-            log_date = request.form.get("date", "").strip()
-            log_type = request.form.get("type", "").strip()
-            summary = request.form.get("summary", "").strip()
-            detail = request.form.get("detail", "").strip()
-            action_plan = request.form.get("action_plan", "").strip()
-            main_category = request.form.get("main_category", "").strip() or "상담"
-            sub_category = request.form.get("sub_category", "").strip() or "개인상담"
-            media_type = request.form.get("media_type", "").strip() or "면담"
-            counsel_period = request.form.get("counsel_period", "").strip()
-            duration_minutes_raw = request.form.get("duration_minutes", "").strip()
-            next_date = request.form.get("next_date", "").strip()
-
-            duration_minutes = None
-            if duration_minutes_raw:
-                try:
-                    duration_minutes = int(duration_minutes_raw)
-                    if duration_minutes <= 0:
-                        raise ValueError
-                except ValueError:
-                    flash("소요시간은 1 이상의 숫자(분)로 입력해 주세요.")
-                    return redirect(url_for("edit_log", log_id=log_id))
-
-            if not student_id or not log_date or not log_type or not summary:
-                flash("학생, 상담일, 상담유형, 상담요약은 필수입니다.")
+            values.update({k: request.form.get(k, "").strip() for k in values})
+            error = validate_log_form(values)
+            if error:
+                flash(error, "error")
             else:
                 execute_db(
                     """
@@ -856,23 +1133,34 @@ def create_app() -> Flask:
                     WHERE id = ?
                     """,
                     (
-                        student_id,
-                        log_date,
-                        log_type,
-                        summary,
-                        detail,
-                        action_plan,
-                        main_category,
-                        sub_category,
-                        media_type,
-                        counsel_period or None,
-                        duration_minutes,
-                        next_date or None,
+                        int(values["student_id"]),
+                        values["date"],
+                        values["type"],
+                        values["summary"],
+                        values["detail"],
+                        values["action_plan"],
+                        values["main_category"],
+                        values["sub_category"],
+                        values["media_type"],
+                        values["counsel_period"] or None,
+                        int(values["duration_minutes"]) if values["duration_minutes"] else None,
+                        values["next_date"] or None,
                         log_id,
                     ),
                 )
+                remove_ids = [int(x) for x in request.form.getlist("delete_attachment") if x.isdigit()]
+                for att_id in remove_ids:
+                    row = query_db("SELECT file_path FROM attachments WHERE id = ? AND log_id = ?", (att_id, log_id), one=True)
+                    if row:
+                        (UPLOAD_DIR / row["file_path"]).unlink(missing_ok=True)
+                        execute_db("DELETE FROM attachments WHERE id = ?", (att_id,))
+                save_attachments(log_id, request.files.getlist("attachments"))
+                sync_followup_schedule(
+                    log_id, int(values["student_id"]), log_row["next_date"], values["next_date"] or None,
+                    values["summary"], values["action_plan"],
+                )
                 flash("상담일지를 수정했습니다.")
-                return redirect(url_for("student_detail", student_id=student_id))
+                return redirect(url_for("student_detail", student_id=values["student_id"]))
 
         attachments = query_db(
             "SELECT id, file_path, original_name FROM attachments WHERE log_id = ? ORDER BY id",
@@ -881,18 +1169,20 @@ def create_app() -> Flask:
         return render_template(
             "edit_log.html",
             log=log_row,
+            values=values,
             attachments=attachments,
-            students=student_rows,
-            grades=grades,
-            grade_class_map=grade_class_map,
-            counsel_types=counsel_types,
+            counsel_types=get_counsel_types(),
+            main_categories=MAIN_CATEGORIES,
+            sub_categories=SUB_CATEGORIES,
+            media_types=MEDIA_TYPES,
+            period_suggestions=PERIOD_SUGGESTIONS,
         )
 
     @app.route("/logs/<int:log_id>/delete", methods=["POST"])
-    def delete_log(log_id: int) -> str:
-        log_row = query_db("SELECT id, student_id FROM counsel_logs WHERE id = ?", (log_id,), one=True)
+    def delete_log(log_id: int):
+        log_row = query_db("SELECT id, student_id, schedule_id FROM counsel_logs WHERE id = ?", (log_id,), one=True)
         if log_row is None:
-            flash("상담일지를 찾을 수 없습니다.")
+            flash("상담일지를 찾을 수 없습니다.", "error")
             return redirect(url_for("students"))
 
         files = query_db("SELECT file_path FROM attachments WHERE log_id = ?", (log_id,))
@@ -900,51 +1190,79 @@ def create_app() -> Flask:
             (UPLOAD_DIR / file_row["file_path"]).unlink(missing_ok=True)
 
         execute_db("DELETE FROM attachments WHERE log_id = ?", (log_id,))
+        # 이 일지가 만든 '예정' 후속 일정은 지우고, 이 일지로 완료 처리된 일정은 다시 '예정'으로 돌린다.
+        execute_db("DELETE FROM counsel_schedules WHERE source_log_id = ? AND status = 'planned'", (log_id,))
+        execute_db("UPDATE counsel_schedules SET source_log_id = NULL WHERE source_log_id = ?", (log_id,))
+        if log_row["schedule_id"]:
+            execute_db("UPDATE counsel_schedules SET status = 'planned' WHERE id = ? AND status = 'done'", (log_row["schedule_id"],))
         execute_db("DELETE FROM counsel_logs WHERE id = ?", (log_id,))
         flash("상담일지를 삭제했습니다.")
         return redirect(url_for("student_detail", student_id=log_row["student_id"]))
 
-
     @app.route("/students/<int:student_id>/update", methods=["POST"])
-    def update_student(student_id: int) -> str:
-        student = query_db("SELECT id FROM students WHERE id = ?", (student_id,), one=True)
+    def update_student(student_id: int):
+        student = get_student(student_id)
         if student is None:
-            flash("학생을 찾을 수 없습니다.")
+            flash("학생을 찾을 수 없습니다.", "error")
             return redirect(url_for("students"))
 
-        student_no = request.form.get("student_no", "").strip()
-        phone = request.form.get("phone", "").strip()
-        guardian_phone = request.form.get("guardian_phone", "").strip()
-        note = request.form.get("note", "").strip()
-
-        if not student_no:
-            flash("학번은 비워둘 수 없습니다.")
+        fields = {
+            k: request.form.get(k, "").strip()
+            for k in ("student_no", "name", "grade", "class_no", "homeroom_teacher", "gender", "phone", "guardian_phone", "note")
+        }
+        if not fields["student_no"] or not fields["name"]:
+            flash("학번과 이름은 비워둘 수 없습니다.", "error")
             return redirect(url_for("student_detail", student_id=student_id))
+        class_name = f"{fields['grade']}-{fields['class_no']}" if fields["grade"] and fields["class_no"] else (student["class_name"] or None)
 
         try:
             execute_db(
                 """
                 UPDATE students
-                SET student_no = ?, phone = ?, guardian_phone = ?, note = ?
+                SET student_no = ?, name = ?, grade = ?, class_no = ?, class_name = ?, homeroom_teacher = ?,
+                    gender = ?, phone = ?, guardian_phone = ?, note = ?
                 WHERE id = ?
                 """,
-                (student_no, phone, guardian_phone, note, student_id),
+                (
+                    fields["student_no"], fields["name"], fields["grade"] or None, fields["class_no"] or None, class_name,
+                    fields["homeroom_teacher"] or None, fields["gender"] or None, fields["phone"], fields["guardian_phone"],
+                    fields["note"], student_id,
+                ),
             )
             flash("학생 정보를 수정했습니다.")
         except sqlite3.IntegrityError:
-            flash("이미 등록된 학번입니다.")
+            flash("이미 등록된 학번입니다.", "error")
 
         return redirect(url_for("student_detail", student_id=student_id))
 
+    @app.route("/students/<int:student_id>/delete", methods=["POST"])
+    def delete_student(student_id: int):
+        student = get_student(student_id)
+        if student is None:
+            flash("학생을 찾을 수 없습니다.", "error")
+            return redirect(url_for("students"))
+        if request.form.get("confirm_name", "").strip() != student["name"]:
+            flash("확인용 이름이 일치하지 않아 삭제하지 않았습니다.", "error")
+            return redirect(url_for("student_detail", student_id=student_id))
+        create_backup_archive(trigger="before_delete")
+        for row in query_db(
+            "SELECT a.file_path FROM attachments a JOIN counsel_logs l ON l.id = a.log_id WHERE l.student_id = ?",
+            (student_id,),
+        ):
+            (UPLOAD_DIR / row["file_path"]).unlink(missing_ok=True)
+        execute_db("DELETE FROM attachments WHERE log_id IN (SELECT id FROM counsel_logs WHERE student_id = ?)", (student_id,))
+        execute_db("DELETE FROM counsel_logs WHERE student_id = ?", (student_id,))
+        execute_db("DELETE FROM counsel_schedules WHERE student_id = ?", (student_id,))
+        execute_db("DELETE FROM student_case_concepts WHERE student_id = ?", (student_id,))
+        execute_db("DELETE FROM students WHERE id = ?", (student_id,))
+        flash(f"{student['name']} 학생과 상담기록을 삭제했습니다. (삭제 직전 자동 백업을 만들어 두었습니다)")
+        return redirect(url_for("students"))
+
     @app.route("/students/<int:student_id>/record-form")
     def student_record_form(student_id: int) -> str:
-        student = query_db(
-            "SELECT id, student_no, name, grade, class_no, class_name, homeroom_teacher, phone, guardian_phone, note FROM students WHERE id = ?",
-            (student_id,),
-            one=True,
-        )
+        student = get_student(student_id)
         if student is None:
-            flash("학생을 찾을 수 없습니다.")
+            flash("학생을 찾을 수 없습니다.", "error")
             return redirect(url_for("students"))
 
         logs = query_db(
@@ -964,16 +1282,11 @@ def create_app() -> Flask:
             printed_at=datetime.now().strftime("%Y-%m-%d %H:%M"),
         )
 
-
     @app.route("/students/<int:student_id>/print")
     def student_print(student_id: int) -> str:
-        student = query_db(
-            "SELECT id, student_no, name, grade, class_no, class_name, homeroom_teacher, phone, guardian_phone, note FROM students WHERE id = ?",
-            (student_id,),
-            one=True,
-        )
+        student = get_student(student_id)
         if student is None:
-            flash("학생을 찾을 수 없습니다.")
+            flash("학생을 찾을 수 없습니다.", "error")
             return redirect(url_for("students"))
 
         date_from = request.args.get("date_from", "").strip()
@@ -1006,17 +1319,15 @@ def create_app() -> Flask:
             printed_at=datetime.now().strftime("%Y-%m-%d %H:%M"),
         )
 
-
     @app.route("/students/<int:student_id>/case-concept", methods=["POST"])
-    def save_case_concept(student_id: int) -> str:
-        student = query_db("SELECT id FROM students WHERE id = ?", (student_id,), one=True)
-        if student is None:
-            flash("학생을 찾을 수 없습니다.")
+    def save_case_concept(student_id: int):
+        if get_student(student_id) is None:
+            flash("학생을 찾을 수 없습니다.", "error")
             return redirect(url_for("students"))
 
         content = request.form.get("case_concept", "").strip()
         if not content:
-            flash("사례개념화 내용을 입력해 주세요.")
+            flash("사례개념화 내용을 입력해 주세요.", "error")
             return redirect(url_for("student_detail", student_id=student_id))
 
         execute_db(
@@ -1027,20 +1338,16 @@ def create_app() -> Flask:
                 content = excluded.content,
                 updated_at = excluded.updated_at
             """,
-            (student_id, content, datetime.now().isoformat(timespec="seconds")),
+            (student_id, content, now_iso()),
         )
         flash("사례개념화를 저장했습니다.")
-        return redirect(url_for("student_detail", student_id=student_id))
+        return redirect(url_for("student_detail", student_id=student_id) + "#case-concept")
 
     @app.route("/students/<int:student_id>")
     def student_detail(student_id: int) -> str:
-        student = query_db(
-            "SELECT id, student_no, name, grade, class_no, class_name, homeroom_teacher, phone, guardian_phone, note FROM students WHERE id = ?",
-            (student_id,),
-            one=True,
-        )
+        student = get_student(student_id)
         if student is None:
-            flash("학생을 찾을 수 없습니다.")
+            flash("학생을 찾을 수 없습니다.", "error")
             return redirect(url_for("students"))
 
         log_rows = query_db(
@@ -1057,37 +1364,66 @@ def create_app() -> Flask:
             (student_id,),
             one=True,
         )
+        files_by_log: dict[int, list[sqlite3.Row]] = {}
+        for f in query_db(
+            """
+            SELECT a.id, a.log_id, a.original_name FROM attachments a
+            JOIN counsel_logs l ON l.id = a.log_id WHERE l.student_id = ? ORDER BY a.id
+            """,
+            (student_id,),
+        ):
+            files_by_log.setdefault(f["log_id"], []).append(f)
+        logs_with_files = [{"log": row, "files": files_by_log.get(row["id"], [])} for row in log_rows]
 
-        logs_with_files: list[dict[str, Any]] = []
-        for row in log_rows:
-            files = query_db(
-                "SELECT id, file_path, original_name FROM attachments WHERE log_id = ? ORDER BY id",
-                (row["id"],),
-            )
-            logs_with_files.append({"log": row, "files": files})
+        next_schedules = query_db(
+            """
+            SELECT id, schedule_date, schedule_time, title FROM counsel_schedules
+            WHERE student_id = ? AND status = 'planned' ORDER BY schedule_date, schedule_time LIMIT 5
+            """,
+            (student_id,),
+        )
 
-        return render_template("student_detail.html", student=student, logs=logs_with_files, case_concept=concept_row)
+        return render_template(
+            "student_detail.html",
+            student=student,
+            logs=logs_with_files,
+            case_concept=concept_row,
+            next_schedules=next_schedules,
+            has_ai_key=bool(get_configured_openai_api_key()),
+        )
+
+    @app.route("/attachments/<int:attachment_id>")
+    def download_attachment(attachment_id: int):
+        row = query_db("SELECT file_path, original_name FROM attachments WHERE id = ?", (attachment_id,), one=True)
+        if row is None:
+            abort(404)
+        return send_from_directory(UPLOAD_DIR, row["file_path"], as_attachment=True, download_name=row["original_name"])
 
     @app.route("/uploads/<path:filename>")
     def uploaded_file(filename: str):
-        return send_from_directory(UPLOAD_DIR, filename, as_attachment=True)
+        row = query_db("SELECT original_name FROM attachments WHERE file_path = ?", (filename,), one=True)
+        return send_from_directory(UPLOAD_DIR, filename, as_attachment=True, download_name=row["original_name"] if row else None)
 
-    @app.route("/init-db")
-    def init_db_route() -> str:
-        init_db()
-        flash("데이터베이스를 초기화했습니다.")
-        return redirect(url_for("index"))
+    @app.errorhandler(413)
+    def too_large(_exc):
+        flash("첨부파일이 너무 큽니다(최대 50MB).", "error")
+        return redirect(request.referrer or url_for("index"))
 
     return app
+
+
+# ---------------------------------------------------------------------- DB
 
 
 def get_db() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
 def init_db() -> None:
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = get_db()
     with conn:
         conn.executescript(
@@ -1166,14 +1502,24 @@ def init_db() -> None:
         add_column_if_missing(conn, "students", "grade", "TEXT")
         add_column_if_missing(conn, "students", "class_no", "TEXT")
         add_column_if_missing(conn, "students", "homeroom_teacher", "TEXT")
+        add_column_if_missing(conn, "students", "gender", "TEXT")
         add_column_if_missing(conn, "counsel_logs", "main_category", "TEXT")
         add_column_if_missing(conn, "counsel_logs", "sub_category", "TEXT")
         add_column_if_missing(conn, "counsel_logs", "media_type", "TEXT")
         add_column_if_missing(conn, "counsel_logs", "counsel_period", "TEXT")
         add_column_if_missing(conn, "counsel_logs", "duration_minutes", "INTEGER")
+        add_column_if_missing(conn, "counsel_logs", "schedule_id", "INTEGER")
+        add_column_if_missing(conn, "counsel_schedules", "source_log_id", "INTEGER")
+        conn.executescript(
+            """
+            CREATE INDEX IF NOT EXISTS idx_logs_student_date ON counsel_logs(student_id, date);
+            CREATE INDEX IF NOT EXISTS idx_logs_date ON counsel_logs(date);
+            CREATE INDEX IF NOT EXISTS idx_schedules_date ON counsel_schedules(schedule_date, status);
+            CREATE INDEX IF NOT EXISTS idx_attachments_log ON attachments(log_id);
+            """
+        )
         seed_default_counsel_types(conn)
     conn.close()
-
 
 
 def add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, col_type: str) -> None:
@@ -1183,8 +1529,186 @@ def add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, col
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
 
 
+def query_db(query: str, params: tuple[Any, ...] = (), one: bool = False):
+    cur = g.db.execute(query, params)
+    rows = cur.fetchall()
+    cur.close()
+    return (rows[0] if rows else None) if one else rows
+
+
+def execute_db(query: str, params: tuple[Any, ...] = ()) -> int:
+    cur = g.db.execute(query, params)
+    g.db.commit()
+    row_id = cur.lastrowid
+    cur.close()
+    return row_id
+
+
+def get_setting(key: str) -> str | None:
+    row = query_db("SELECT value FROM app_settings WHERE key = ?", (key,), one=True)
+    return row["value"] if row else None
+
+
+def set_setting(key: str, value: str) -> None:
+    execute_db(
+        "INSERT INTO app_settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, value),
+    )
+
+
+def delete_setting(key: str) -> None:
+    execute_db("DELETE FROM app_settings WHERE key = ?", (key,))
+
+
+def get_csrf_token() -> str:
+    token = session.get("_csrf")
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session["_csrf"] = token
+    return token
+
+
+# ---------------------------------------------------------------------- 학생/일지 헬퍼
+
+
+def get_student(student_id: int) -> sqlite3.Row | None:
+    return query_db(
+        """
+        SELECT id, student_no, name, grade, class_no, class_name, homeroom_teacher, gender, phone, guardian_phone, note
+        FROM students WHERE id = ?
+        """,
+        (student_id,),
+        one=True,
+    )
+
+
+def student_label(row) -> str:
+    grade = row["grade"] or ""
+    class_no = row["class_no"] or ""
+    if grade and class_no:
+        prefix = f"{grade}-{class_no}"
+    else:
+        prefix = row["class_name"] or ""
+    return f"{prefix} {row['name']}".strip()
+
+
+def get_log_defaults() -> dict[str, str]:
+    raw = get_setting("log_defaults")
+    defaults = dict(DEFAULT_LOG_DEFAULTS)
+    if raw:
+        try:
+            defaults.update({k: v for k, v in json.loads(raw).items() if k in defaults})
+        except (ValueError, AttributeError):
+            pass
+    return defaults
+
+
+def set_log_defaults(values: dict[str, Any]) -> None:
+    set_setting("log_defaults", json.dumps({k: str(values.get(k) or "") for k in DEFAULT_LOG_DEFAULTS}, ensure_ascii=False))
+
+
+def validate_log_form(values: dict[str, Any]) -> str | None:
+    if not str(values.get("student_id", "")).isdigit() or get_student(int(values["student_id"])) is None:
+        return "학생을 선택해 주세요."
+    parsed = parse_iso_date(str(values.get("date", "")))
+    if not parsed:
+        return "상담일을 확인해 주세요."
+    values["date"] = parsed
+    if not values.get("type"):
+        return "상담유형을 선택해 주세요."
+    if not values.get("summary"):
+        return "상담 요약(한 줄)을 입력해 주세요."
+    if values.get("next_date"):
+        nd = parse_iso_date(str(values["next_date"]))
+        if not nd:
+            return "다음 상담일을 확인해 주세요."
+        values["next_date"] = nd
+    duration = str(values.get("duration_minutes") or "").strip()
+    if duration and (not duration.isdigit() or int(duration) <= 0):
+        return "소요시간은 1 이상의 숫자(분)로 입력해 주세요."
+    values["duration_minutes"] = duration
+    return None
+
+
+def clean_original_filename(filename: str) -> str:
+    name = filename.replace("\\", "/").split("/")[-1]
+    name = re.sub(r"[\x00-\x1f<>:\"|?*]", "_", name).strip(" .")
+    return name[:150] or "첨부파일"
+
+
+def save_attachments(log_id: int, files) -> int:
+    saved = 0
+    rejected: list[str] = []
+    for file in files:
+        if not file or not file.filename:
+            continue
+        if not allowed_file(file.filename):
+            rejected.append(file.filename)
+            continue
+        ext = file.filename.rsplit(".", 1)[1].lower()
+        new_name = f"{uuid.uuid4().hex}.{ext}"
+        file.save(UPLOAD_DIR / new_name)
+        execute_db(
+            "INSERT INTO attachments(log_id, file_path, original_name, created_at) VALUES (?, ?, ?, ?)",
+            (log_id, new_name, clean_original_filename(file.filename), now_iso()),
+        )
+        saved += 1
+    if rejected:
+        flash(
+            f"허용되지 않는 형식이라 첨부하지 않은 파일: {', '.join(rejected)} "
+            f"(가능: {', '.join(sorted(ALLOWED_EXTENSIONS))})",
+            "error",
+        )
+    return saved
+
+
+def sync_followup_schedule(
+    log_id: int, student_id: int, old_next_date: str | None, new_next_date: str | None, summary: str, action_plan: str
+) -> None:
+    """상담일지의 '다음 상담일'과 일정 달력을 맞춘다."""
+    linked = query_db("SELECT id, status FROM counsel_schedules WHERE source_log_id = ?", (log_id,), one=True)
+    if linked is None and old_next_date:
+        # 예전 버전에서 만들어져 연결 정보가 없는 후속 일정 찾기
+        linked = query_db(
+            """
+            SELECT id, status FROM counsel_schedules
+            WHERE source_log_id IS NULL AND student_id = ? AND schedule_date = ? AND title LIKE '후속상담 - %'
+            ORDER BY id LIMIT 1
+            """,
+            (student_id, old_next_date),
+            one=True,
+        )
+        if linked:
+            execute_db("UPDATE counsel_schedules SET source_log_id = ? WHERE id = ?", (log_id, linked["id"]))
+    elif linked is None and not old_next_date and new_next_date is None:
+        return
+
+    title = f"후속상담 - {summary}"
+    if new_next_date:
+        if linked is None:
+            if old_next_date == new_next_date:
+                return  # 변경 없음(예전 일정이 이미 처리/삭제된 경우 다시 만들지 않음)
+            execute_db(
+                """
+                INSERT INTO counsel_schedules(student_id, schedule_date, schedule_time, title, note, status, created_at, source_log_id)
+                VALUES (?, ?, NULL, ?, ?, 'planned', ?, ?)
+                """,
+                (student_id, new_next_date, title, action_plan, now_iso(), log_id),
+            )
+        elif linked["status"] == "planned":
+            execute_db(
+                "UPDATE counsel_schedules SET student_id = ?, schedule_date = ?, title = ?, note = ? WHERE id = ?",
+                (student_id, new_next_date, title, action_plan, linked["id"]),
+            )
+    elif linked is not None and linked["status"] == "planned":
+        execute_db("DELETE FROM counsel_schedules WHERE id = ?", (linked["id"],))
+
+
+# ---------------------------------------------------------------------- 명렬표
+
+
 def parse_grade_class_from_text(text: str) -> tuple[str, str]:
-    match = re.search(r"(\d+)\s*[-반]\s*(\d+)", text)
+    match = re.search(r"(\d+)\s*(?:-|학년|반)\s*(\d+)", text)
     if not match:
         return "", ""
     return match.group(1), match.group(2)
@@ -1202,53 +1726,64 @@ def parse_homeroom_teacher(ws) -> str:
     return ""
 
 
-def import_students_from_excel(file_stream) -> tuple[int, int]:
+NAME_PATTERN = re.compile(r"[가-힣A-Za-z][가-힣A-Za-z\s·.\-]{0,29}")
+
+
+def import_students_from_excel(file_stream) -> dict[str, Any]:
     wb = load_workbook(file_stream, data_only=True)
-    inserted_or_updated = 0
-    skipped = 0
+    result: dict[str, Any] = {"inserted": 0, "updated": 0, "skipped": 0, "conflicts": [], "bad_sheets": []}
 
     for ws in wb.worksheets:
         grade, class_no = parse_grade_class_from_text(ws.title)
+        if not grade or not class_no:
+            result["bad_sheets"].append(ws.title)
+            continue
         teacher = parse_homeroom_teacher(ws)
-        class_name = f"{grade}-{class_no}" if grade and class_no else ws.title
+        class_name = f"{grade}-{class_no}"
 
         for row in ws.iter_rows(min_row=1, max_col=3, values_only=True):
-            raw_no = row[0]
-            raw_name = row[1]
+            if len(row) < 2:
+                continue
+            raw_no, raw_name = row[0], row[1]
             if raw_no is None or raw_name is None:
                 continue
-
             no_text = str(raw_no).strip()
-            name = str(raw_name).strip()
+            if no_text.endswith(".0"):
+                no_text = no_text[:-2]
             if not re.fullmatch(r"\d+", no_text):
-                continue
-            if not re.fullmatch(r"[가-힣A-Za-z]{2,20}", name):
+                continue  # 머리글/빈 줄
+            name = re.sub(r"\s+", " ", str(raw_name)).strip()
+            if not NAME_PATTERN.fullmatch(name) or len(name) < 2:
+                result["skipped"] += 1
                 continue
 
             no = int(no_text)
-            student_no = f"{grade or 'X'}{int(class_no) if class_no.isdigit() else 0:02d}{no:02d}"
+            student_no = f"{grade}{int(class_no):02d}{no:02d}"
 
-            execute_db(
-                """
-                INSERT INTO students(student_no, name, grade, class_no, class_name, homeroom_teacher)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(student_no) DO UPDATE SET
-                    name = excluded.name,
-                    grade = excluded.grade,
-                    class_no = excluded.class_no,
-                    class_name = excluded.class_name,
-                    homeroom_teacher = excluded.homeroom_teacher
-                """,
-                (student_no, name, grade or None, class_no or None, class_name, teacher or None),
-            )
-            inserted_or_updated += 1
+            existing = query_db("SELECT id, name FROM students WHERE student_no = ?", (student_no,), one=True)
+            if existing and existing["name"] != name:
+                result["conflicts"].append(f"{student_no}({existing['name']}→{name})")
+                result["skipped"] += 1
+                continue
+            if existing:
+                execute_db(
+                    "UPDATE students SET grade = ?, class_no = ?, class_name = ?, homeroom_teacher = COALESCE(?, homeroom_teacher) WHERE id = ?",
+                    (grade, class_no, class_name, teacher or None, existing["id"]),
+                )
+                result["updated"] += 1
+            else:
+                execute_db(
+                    "INSERT INTO students(student_no, name, grade, class_no, class_name, homeroom_teacher) VALUES (?, ?, ?, ?, ?, ?)",
+                    (student_no, name, grade, class_no, class_name, teacher or None),
+                )
+                result["inserted"] += 1
 
-    return inserted_or_updated, skipped
+    return result
 
 
 def get_grade_class_filters(student_rows) -> tuple[list[str], dict[str, list[str]]]:
     grades = sorted({(row["grade"] or "").strip() for row in student_rows if row["grade"]})
-    mapping: dict[str, set[str]] = {g: set() for g in grades}
+    mapping: dict[str, set[str]] = {g_: set() for g_ in grades}
     for row in student_rows:
         grade = (row["grade"] or "").strip()
         class_no = (row["class_no"] or "").strip()
@@ -1256,7 +1791,6 @@ def get_grade_class_filters(student_rows) -> tuple[list[str], dict[str, list[str
             mapping.setdefault(grade, set()).add(class_no)
     class_map = {k: sorted(v, key=lambda x: int(x) if x.isdigit() else x) for k, v in mapping.items()}
     return grades, class_map
-
 
 
 def seed_default_counsel_types(conn: sqlite3.Connection) -> None:
@@ -1277,9 +1811,12 @@ def get_next_counsel_type_order() -> int:
     return row["next_order"] if row else 1
 
 
+# ---------------------------------------------------------------------- 백업
+
+
 def list_backup_files() -> list[Path]:
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-    return sorted(BACKUP_DIR.glob("counsel_backup_*.zip"), reverse=True)
+    return sorted(BACKUP_DIR.glob("counsel_backup_*.zip"), key=lambda p: p.name[15:30], reverse=True)
 
 
 def prune_old_backups() -> None:
@@ -1293,78 +1830,172 @@ def create_backup_archive(trigger: str = "auto") -> str:
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     backup_name = f"counsel_backup_{timestamp}_{trigger}.zip"
     backup_path = BACKUP_DIR / backup_name
+    snapshot_path = BACKUP_DIR / f".snapshot_{uuid.uuid4().hex}.db"
 
-    with zipfile.ZipFile(backup_path, "w", compression=zipfile.ZIP_DEFLATED) as zip_file:
+    try:
         if DB_PATH.exists():
-            zip_file.write(DB_PATH, arcname="counsel.db")
-        if UPLOAD_DIR.exists():
-            for file_path in UPLOAD_DIR.rglob("*"):
-                if file_path.is_file():
-                    arcname = Path("uploads") / file_path.relative_to(UPLOAD_DIR)
-                    zip_file.write(file_path, arcname=str(arcname))
+            # 사용 중인 DB도 안전하게 복사하기 위해 SQLite backup API 사용
+            src = sqlite3.connect(DB_PATH)
+            dst = sqlite3.connect(snapshot_path)
+            with dst:
+                src.backup(dst)
+            src.close()
+            dst.close()
+        with zipfile.ZipFile(backup_path, "w", compression=zipfile.ZIP_DEFLATED) as zip_file:
+            if snapshot_path.exists():
+                zip_file.write(snapshot_path, arcname="counsel.db")
+            if UPLOAD_DIR.exists():
+                for file_path in UPLOAD_DIR.rglob("*"):
+                    if file_path.is_file():
+                        arcname = Path("uploads") / file_path.relative_to(UPLOAD_DIR)
+                        zip_file.write(file_path, arcname=str(arcname))
+    finally:
+        snapshot_path.unlink(missing_ok=True)
 
     prune_old_backups()
+    copy_backup_to_extra_dir(backup_path)
     return backup_name
+
+
+def copy_backup_to_extra_dir(backup_path: Path) -> None:
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        row = conn.execute("SELECT value FROM app_settings WHERE key = 'backup_extra_dir'").fetchone()
+        conn.close()
+    except sqlite3.Error:
+        return
+    if not row or not row[0]:
+        return
+    target = Path(row[0])
+    if target.is_dir():
+        try:
+            shutil.copy2(backup_path, target / backup_path.name)
+            extras = sorted(target.glob("counsel_backup_*.zip"), key=lambda p: p.name[15:30], reverse=True)
+            for old in extras[MAX_BACKUP_FILES:]:
+                old.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+_backup_lock = threading.Lock()
+_last_backup_check: dict[str, str] = {}
 
 
 def ensure_daily_auto_backup() -> str | None:
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS app_settings (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
+    today_iso = today().isoformat()
+    with _backup_lock:
+        if _last_backup_check.get("date") == today_iso:
+            return None
+        conn = sqlite3.connect(DB_PATH)
+        conn.execute("CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        row = conn.execute("SELECT value FROM app_settings WHERE key = 'last_auto_backup_date'").fetchone()
+        if row and row[0] == today_iso:
+            conn.close()
+            _last_backup_check["date"] = today_iso
+            return None
+        backup_name = create_backup_archive(trigger="auto")
+        conn.execute(
+            "INSERT INTO app_settings(key, value) VALUES ('last_auto_backup_date', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (today_iso,),
         )
-        """
-    )
-    today = datetime.now().date().isoformat()
-    row = conn.execute("SELECT value FROM app_settings WHERE key = 'last_auto_backup_date'").fetchone()
-    if row and row["value"] == today:
+        conn.commit()
         conn.close()
-        return None
-
-    backup_name = create_backup_archive(trigger="auto")
-    conn.execute(
-        """
-        INSERT INTO app_settings(key, value)
-        VALUES ('last_auto_backup_date', ?)
-        ON CONFLICT(key) DO UPDATE SET value = excluded.value
-        """,
-        (today,),
-    )
-    conn.commit()
-    conn.close()
-    return backup_name
+        _last_backup_check["date"] = today_iso
+        return backup_name
 
 
-def anonymize_text_for_ai(text: str) -> str:
-    masked = text
-    masked = re.sub(r"\b\d{4,}\b", "[숫자정보]", masked)
-    masked = re.sub(r"\d{2,3}[-\s]?\d{3,4}[-\s]?\d{4}", "[연락처]", masked)
-    masked = re.sub(r"[가-힣]{2,4}(?=\s?(학생|군|양|님))", "[학생]", masked)
+def maybe_daily_backup() -> None:
+    """앱을 며칠씩 켜 두어도 하루 한 번은 백업되도록 요청 시점에 확인한다."""
+    if _last_backup_check.get("date") == today().isoformat():
+        return
+    try:
+        ensure_daily_auto_backup()
+    except (OSError, sqlite3.Error) as exc:
+        print(f"[WARN] 자동 백업 실패: {exc}", file=sys.stderr)
+
+
+# ---------------------------------------------------------------------- AI
+
+
+def anonymize_text_for_ai(
+    text: str,
+    target_names: list[str] | None = None,
+    other_names: list[str] | None = None,
+    teacher_names: list[str] | None = None,
+) -> str:
+    masked = text or ""
+    masked = re.sub(r"\d{2,3}[-.\s]?\d{3,4}[-.\s]?\d{4}", "[연락처]", masked)
+    masked = re.sub(r"\b\d{6}\s*-\s*\d{7}\b", "[주민번호]", masked)
+    masked = re.sub(r"\b\d{5,}\b", "[숫자정보]", masked)
+    for name in sorted({n for n in (target_names or []) if len(n) >= 2}, key=len, reverse=True):
+        masked = masked.replace(name, "[학생]")
+    for name in sorted({n for n in (other_names or []) if len(n) >= 2}, key=len, reverse=True):
+        masked = masked.replace(name, "[다른학생]")
+    for name in sorted({n for n in (teacher_names or []) if len(n) >= 2}, key=len, reverse=True):
+        masked = masked.replace(name, "[교사]")
     return masked
 
 
+def name_variants(full_name: str) -> list[str]:
+    name = (full_name or "").strip()
+    variants = [name]
+    # 한국식 이름이면 성을 뺀 이름도 가린다(예: 홍길동 → 길동)
+    if re.fullmatch(r"[가-힣]{3,4}", name):
+        variants.append(name[1:])
+    return variants
 
 
-def build_case_context_from_logs(student_label: str, log_rows: list[sqlite3.Row]) -> str:
-    lines = [f"[학생정보] {anonymize_text_for_ai(student_label)}", "[누적 상담일지]"]
+def build_ai_context_for_student(student) -> str | None:
+    log_rows = query_db(
+        """
+        SELECT date, type, summary, detail, action_plan, next_date
+        FROM counsel_logs
+        WHERE student_id = ?
+        ORDER BY date ASC, created_at ASC
+        """,
+        (student["id"],),
+    )
+    if not log_rows:
+        return None
+    targets = name_variants(student["name"])
+    others = [
+        variant
+        for r in query_db("SELECT name FROM students WHERE id != ?", (student["id"],))
+        if r["name"]
+        for variant in name_variants(r["name"])
+        if variant not in targets
+    ]
+    teachers = [r["homeroom_teacher"] for r in query_db("SELECT DISTINCT homeroom_teacher FROM students WHERE homeroom_teacher IS NOT NULL")]
+    label = f"{student['grade']}학년 학생" if student["grade"] else "고등학생"
+    return build_case_context_from_logs(label, log_rows, targets, others, teachers)
+
+
+def build_case_context_from_logs(
+    student_label_text: str,
+    log_rows,
+    target_names: list[str] | None = None,
+    other_names: list[str] | None = None,
+    teacher_names: list[str] | None = None,
+) -> str:
+    def m(text: str) -> str:
+        return anonymize_text_for_ai(text or "", target_names, other_names, teacher_names)
+
+    lines = [f"[학생정보] {m(student_label_text)}", "[누적 상담일지]"]
     for idx, row in enumerate(log_rows, start=1):
         lines.append(
-            '\n'.join(
+            "\n".join(
                 [
                     f"- 기록 {idx}",
                     f"  일자: {row['date']}",
                     f"  유형: {row['type']}",
-                    f"  요약: {anonymize_text_for_ai(row['summary'] or '')}",
-                    f"  상세: {anonymize_text_for_ai(row['detail'] or '')}",
-                    f"  조치/계획: {anonymize_text_for_ai(row['action_plan'] or '')}",
+                    f"  요약: {m(row['summary'])}",
+                    f"  상세: {m(row['detail'])}",
+                    f"  조치/계획: {m(row['action_plan'])}",
                     f"  다음상담일: {row['next_date'] or '-'}",
                 ]
             )
         )
-    return '\n'.join(lines)
+    return "\n".join(lines)
 
 
 def request_openai_api_health(api_key: str) -> None:
@@ -1377,17 +2008,17 @@ def request_openai_api_health(api_key: str) -> None:
         with url_request.urlopen(req, timeout=20):
             return
     except url_error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="ignore")
-        raise RuntimeError(f"OpenAI API 키 검증 실패: {detail}") from exc
+        raise RuntimeError(f"OpenAI API 키 검증 실패 (HTTP {exc.code}). 키가 올바른지, 결제/사용 한도를 확인하세요.") from exc
     except url_error.URLError as exc:
         raise RuntimeError("OpenAI API 연결 실패: 네트워크를 확인하세요.") from exc
 
 
 def get_configured_openai_api_key() -> str:
-    row = query_db("SELECT value FROM app_settings WHERE key = ?", ("openai_api_key",), one=True)
-    if row and row["value"].strip():
-        return row["value"].strip()
+    value = (get_setting("openai_api_key") or "").strip()
+    if value:
+        return value
     return os.environ.get("OPENAI_API_KEY", "").strip()
+
 
 def request_openai_case_conceptualization(api_key: str, system_prompt: str, user_prompt: str) -> str:
     model = os.environ.get("OPENAI_MODEL", "gpt-4.1-mini")
@@ -1410,41 +2041,58 @@ def request_openai_case_conceptualization(api_key: str, system_prompt: str, user
         },
     )
     try:
-        with url_request.urlopen(req, timeout=30) as response:
+        with url_request.urlopen(req, timeout=60) as response:
             raw = response.read().decode("utf-8")
             parsed = json.loads(raw)
             return parsed["choices"][0]["message"]["content"].strip()
     except url_error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="ignore")
-        raise RuntimeError(f"OpenAI API 오류: {detail}") from exc
+        try:
+            detail = json.loads(detail)["error"]["message"]
+        except (ValueError, KeyError, TypeError):
+            detail = detail[:300]
+        raise RuntimeError(f"OpenAI API 오류 (HTTP {exc.code}): {detail}") from exc
     except url_error.URLError as exc:
         raise RuntimeError("OpenAI API 연결에 실패했습니다. 네트워크를 확인하세요.") from exc
-
-
-def query_db(query: str, params: tuple[Any, ...] = (), one: bool = False):
-    cur = g.db.execute(query, params)
-    rows = cur.fetchall()
-    cur.close()
-    return (rows[0] if rows else None) if one else rows
-
-
-def execute_db(query: str, params: tuple[Any, ...] = ()) -> int:
-    cur = g.db.execute(query, params)
-    g.db.commit()
-    row_id = cur.lastrowid
-    cur.close()
-    return row_id
 
 
 def allowed_file(filename: str) -> bool:
     return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
 
 
+# ---------------------------------------------------------------------- 실행
+
+
+def is_port_in_use(host: str, port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.5)
+        return sock.connect_ex((host if host != "0.0.0.0" else "127.0.0.1", port)) == 0
+
+
 app = create_app()
 
 if __name__ == "__main__":
-    init_db()
-    auto_backup = ensure_daily_auto_backup()
-    if auto_backup:
-        print(f"[INFO] 자동 백업 생성: {auto_backup}")
-    app.run(host="0.0.0.0", port=5000, debug=True)
+    host, port = DEFAULT_HOST, DEFAULT_PORT
+    url = f"http://localhost:{port}"
+    open_browser = os.environ.get("COUNSEL_NO_BROWSER", "") == ""
+
+    if is_port_in_use(host, port):
+        # 이미 켜져 있으면 브라우저만 열고 끝낸다(두 번 실행해도 오류 없이 동작).
+        print(f"[INFO] 이미 실행 중입니다: {url}")
+        if open_browser:
+            webbrowser.open(url)
+        sys.exit(0)
+
+    try:
+        auto_backup = ensure_daily_auto_backup()
+        if auto_backup:
+            print(f"[INFO] 자동 백업 생성: {auto_backup}")
+    except (OSError, sqlite3.Error) as exc:
+        print(f"[WARN] 자동 백업 실패: {exc}")
+
+    if host not in {"127.0.0.1", "localhost"}:
+        print(f"[WARN] {host}로 열었습니다. 같은 네트워크의 다른 컴퓨터에서도 접속할 수 있으니 접속 비밀번호를 꼭 설정하세요.")
+    print(f"[INFO] 상담일지 실행: {url}  (이 창을 닫으면 프로그램이 종료됩니다)")
+    if open_browser:
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    app.run(host=host, port=port, debug=os.environ.get("COUNSEL_DEBUG") == "1", use_reloader=False)

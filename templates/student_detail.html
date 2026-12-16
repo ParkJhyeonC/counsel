@@ -1,133 +1,172 @@
 {% extends "base.html" %}
+{% block title %}{{ student.name }} - 상담일지{% endblock %}
 {% block content %}
-<section class="card">
-  <h2>{{ student.name }} ({{ student.student_no }}) 상담 이력</h2>
-  <p>학년/반: {{ student.grade or '-' }}학년 {{ student.class_no or student.class_name or '-' }}반 | 담임: {{ student.homeroom_teacher or '-' }} | 연락처: {{ student.phone }} | 보호자: {{ student.guardian_phone }}</p>
-  <p>비고: {{ student.note }}</p>
-
-  <form method="get" action="{{ url_for('student_print', student_id=student.id) }}" class="search-form">
-    <label>시작일 <input type="date" name="date_from"></label>
-    <label>종료일 <input type="date" name="date_to"></label>
-    <button class="btn" type="submit">상담요약 인쇄/PDF</button>
-    <a class="btn btn-secondary" href="{{ url_for('student_record_form', student_id=student.id) }}" target="_blank">개인 상담 기록부 출력</a>
-  </form>
+<section class="card student-head">
+  <div class="student-title">
+    <h1>{{ student.name }}</h1>
+    <p class="muted">
+      {% if student.grade %}{{ student.grade }}학년 {{ student.class_no or '-' }}반{% else %}{{ student.class_name or '학년/반 미입력' }}{% endif %}
+      · 학번 {{ student.student_no }}
+      {% if student.homeroom_teacher %}· 담임 {{ student.homeroom_teacher }}{% endif %}
+      {% if student.phone %}· 📱 {{ student.phone }}{% endif %}
+      {% if student.guardian_phone %}· 보호자 {{ student.guardian_phone }}{% endif %}
+    </p>
+    {% if student.note %}<p class="student-note">📌 {{ student.note }}</p>{% endif %}
+    <p class="stat-line">
+      상담 <strong>{{ logs | length }}</strong>회
+      {% if logs %}· 최근 {{ logs[0].log.date | kdate }} ({{ logs[0].log.date | relday }}){% endif %}
+      {% for s in next_schedules[:1] %}· 다음 일정 <a href="{{ url_for('schedule', date=s.schedule_date) }}">{{ s.schedule_date | kdate }} {{ s.schedule_time or '' }}</a>{% endfor %}
+    </p>
+  </div>
+  <div class="button-row">
+    <a class="btn btn-primary" href="{{ url_for('new_log', student_id=student.id) }}">+ 상담 기록</a>
+    <a class="btn btn-secondary" href="{{ url_for('schedule', student_id=student.id) }}">일정 잡기</a>
+    <details class="menu">
+      <summary class="btn btn-ghost">출력 ▾</summary>
+      <div class="menu-body">
+        <form method="get" action="{{ url_for('student_print', student_id=student.id) }}" target="_blank" class="stack">
+          <label class="small">기간(선택) <input type="date" name="date_from"> ~ <input type="date" name="date_to"></label>
+          <button class="btn btn-sm" type="submit">상담요약 인쇄/PDF</button>
+        </form>
+        <a class="btn btn-sm btn-secondary" href="{{ url_for('student_record_form', student_id=student.id) }}" target="_blank">개인 상담 기록부</a>
+      </div>
+    </details>
+    <a class="btn btn-ghost" href="#edit-info" onclick="document.getElementById('edit-info').open = true">정보 수정</a>
+  </div>
 </section>
 
-<section class="card ai-concept-card">
-  <div class="page-intro">
-    <div>
-      <h2>AI 사례개념화 보조</h2>
-      <p class="muted">학생 누적 상담일지를 바탕으로 초안을 만들고, 검토 후 저장해 계속 관리할 수 있습니다.</p>
-    </div>
-  </div>
-
-  <div class="ai-concept-grid">
-    <div class="ai-panel ai-panel-gen">
-      <h3>1) AI 초안 생성</h3>
-      <div class="button-row">
-        <button class="btn" type="button" id="generate-ai-case">사례개념화 초안 생성</button>
+<section class="timeline">
+  {% for item in logs %}
+  {% set log = item.log %}
+  <article class="card log-card" id="log-{{ log.id }}">
+    <header class="log-card-head">
+      <div>
+        <span class="log-date">{{ log.date | kdate }}</span>
+        <span class="tag">{{ log.type }}</span>
+        {% if log.counsel_period %}<span class="muted small">{{ log.counsel_period }}</span>{% endif %}
+        {% if log.duration_minutes %}<span class="muted small">· {{ log.duration_minutes }}분</span>{% endif %}
       </div>
-      <label for="ai-case-result" class="form-hint">AI 생성 결과</label>
-      <textarea id="ai-case-result" class="ai-textarea" rows="14" placeholder="여기에 학생 누적 상담일지 기반 사례개념화 초안이 표시됩니다."></textarea>
+      <div class="log-actions">
+        <a class="small" href="{{ url_for('edit_log', log_id=log.id) }}">수정</a>
+        <form method="post" action="{{ url_for('delete_log', log_id=log.id) }}" class="inline-form" data-confirm="이 상담일지를 삭제할까요? 되돌릴 수 없습니다.">
+          <button class="link-danger small" type="submit">삭제</button>
+        </form>
+      </div>
+    </header>
+    <h3 class="log-summary-title">{{ log.summary }}</h3>
+    {% if log.detail %}<div class="log-body">{{ log.detail }}</div>{% endif %}
+    {% if log.action_plan %}<div class="log-plan"><strong>조치·계획</strong> {{ log.action_plan }}</div>{% endif %}
+    <footer class="log-meta muted small">
+      {{ log.main_category or '상담' }} / {{ log.sub_category or '개인상담' }} / {{ log.media_type or '면담' }}
+      {% if log.next_date %}· 다음 상담 {{ log.next_date | kdate }}{% endif %}
+      {% for f in item.files %}
+        · <a href="{{ url_for('download_attachment', attachment_id=f.id) }}">📎 {{ f.original_name }}</a>
+      {% endfor %}
+    </footer>
+  </article>
+  {% else %}
+  <section class="card empty-card">
+    <p>아직 상담 기록이 없습니다.</p>
+    <a class="btn btn-primary" href="{{ url_for('new_log', student_id=student.id) }}">첫 상담 기록하기</a>
+  </section>
+  {% endfor %}
+</section>
+
+<details class="card fold-card" id="case-concept" {% if case_concept %}open{% endif %}>
+  <summary><h2>사례개념화</h2> <span class="muted small">{% if case_concept %}마지막 저장 {{ case_concept.updated_at[:10] }}{% else %}누적 기록을 바탕으로 정리 · AI 초안 가능{% endif %}</span></summary>
+  <div class="ai-concept-grid">
+    <div class="ai-panel">
+      <h3>AI 초안 <small class="muted">(선택)</small></h3>
+      {% if has_ai_key %}
+      <p class="muted small">이름·연락처·다른 학생 이름은 가린 뒤 전송합니다. 보내기 전에 <b>전송 내용 미리보기</b>로 확인하세요.</p>
+      <div class="button-row">
+        <button class="btn btn-sm btn-secondary" type="button" id="preview-ai-case">전송 내용 미리보기</button>
+        <button class="btn btn-sm" type="button" id="generate-ai-case">초안 생성</button>
+      </div>
+      {% else %}
+      <p class="muted small">OpenAI API 키를 등록하면 누적 기록으로 사례개념화 초안을 만들 수 있습니다. <a href="{{ url_for('ai_settings') }}">AI 설정</a></p>
+      {% endif %}
+      <textarea id="ai-case-result" class="ai-textarea" rows="14" placeholder="AI 결과가 여기에 표시됩니다." readonly></textarea>
+      <button class="btn btn-sm btn-ghost" type="button" id="copy-ai-to-saved">→ 오른쪽으로 옮기기</button>
     </div>
 
-    <div class="ai-panel ai-panel-save">
-      <h3>2) 검토 후 저장</h3>
-      {% if case_concept %}
-      <p class="form-hint">마지막 저장: {{ case_concept.updated_at }}</p>
-      {% endif %}
+    <div class="ai-panel">
+      <h3>저장된 사례개념화</h3>
       <form method="post" action="{{ url_for('save_case_concept', student_id=student.id) }}">
-        <label for="saved-case-concept" class="form-hint">저장된 사례개념화</label>
-        <textarea id="saved-case-concept" name="case_concept" class="ai-textarea" rows="14" required>{{ case_concept.content if case_concept else '' }}</textarea>
-        <div class="button-row" style="margin-top:.55rem;">
-          <button class="btn" type="submit">사례개념화 저장</button>
-          <button class="btn btn-secondary" type="button" id="copy-ai-to-saved">AI 결과 불러오기</button>
-        </div>
+        <textarea id="saved-case-concept" name="case_concept" class="ai-textarea" rows="14" required placeholder="핵심문제, 유지요인, 보호요인, 개입계획 등을 정리해 두세요.">{{ case_concept.content if case_concept else '' }}</textarea>
+        <button class="btn btn-sm" type="submit">저장</button>
       </form>
     </div>
   </div>
-</section>
+</details>
 
-
-<section class="card">
-  <h2>학생 기본정보 수정</h2>
+<details class="card fold-card" id="edit-info">
+  <summary><h2>학생 정보 수정</h2></summary>
   <form method="post" action="{{ url_for('update_student', student_id=student.id) }}" class="grid-form">
-    <label>학번
-      <input name="student_no" value="{{ student.student_no }}" required>
+    <label>이름 <input name="name" value="{{ student.name }}" required></label>
+    <label>학번 <input name="student_no" value="{{ student.student_no }}" required></label>
+    <label>학년 <input name="grade" value="{{ student.grade or '' }}" inputmode="numeric"></label>
+    <label>반 <input name="class_no" value="{{ student.class_no or '' }}" inputmode="numeric"></label>
+    <label>담임 <input name="homeroom_teacher" value="{{ student.homeroom_teacher or '' }}"></label>
+    <label>성별 <small class="muted">(나이스 통계용)</small>
+      <select name="gender">
+        <option value="" {% if not student.gender %}selected{% endif %}>-</option>
+        <option value="남" {% if student.gender == '남' %}selected{% endif %}>남</option>
+        <option value="여" {% if student.gender == '여' %}selected{% endif %}>여</option>
+      </select>
     </label>
-    <label>학생 연락처
-      <input name="phone" value="{{ student.phone or '' }}" placeholder="010-0000-0000">
-    </label>
-    <label>보호자 연락처
-      <input name="guardian_phone" value="{{ student.guardian_phone or '' }}" placeholder="010-0000-0000">
-    </label>
-    <label class="full">비고
-      <textarea name="note" rows="2">{{ student.note or '' }}</textarea>
-    </label>
-    <button class="btn" type="submit">기본정보 저장</button>
+    <label>학생 연락처 <input name="phone" value="{{ student.phone or '' }}" placeholder="010-0000-0000"></label>
+    <label>보호자 연락처 <input name="guardian_phone" value="{{ student.guardian_phone or '' }}" placeholder="010-0000-0000"></label>
+    <label class="full">메모 <textarea name="note" rows="2" placeholder="상단에 항상 보이는 메모 (예: 위기관리 대상, 특이사항)">{{ student.note or '' }}</textarea></label>
+    <div class="full button-row"><button class="btn" type="submit">정보 저장</button></div>
   </form>
-</section>
-
-{% for item in logs %}
-<section class="card log-card">
-  <h3>{{ item.log.date }} - {{ item.log.type }}</h3>
-  <p><strong>요약:</strong> {{ item.log.summary }}</p>
-  <p><strong>상세:</strong> {{ item.log.detail }}</p>
-  <p><strong>조치/계획:</strong> {{ item.log.action_plan }}</p>
-  <p><strong>대/중분류:</strong> {{ item.log.main_category or '상담' }} / {{ item.log.sub_category or '개인상담' }} | <strong>매체:</strong> {{ item.log.media_type or '면담' }}</p>
-  <p><strong>상담시간(교시):</strong> {{ item.log.counsel_period or '-' }} | <strong>소요시간:</strong> {{ item.log.duration_minutes or '-' }}분</p>
-  <p><strong>다음 상담일:</strong> {{ item.log.next_date }}</p>
-  <div class="button-row">
-    <a class="btn" href="{{ url_for('edit_log', log_id=item.log.id) }}">수정</a>
-    <form method="post" action="{{ url_for('delete_log', log_id=item.log.id) }}" onsubmit="return confirm('이 상담일지를 삭제할까요?');">
-      <button class="btn btn-danger" type="submit">삭제</button>
+  <div class="danger-zone">
+    <form method="post" action="{{ url_for('delete_student', student_id=student.id) }}" class="button-row" id="delete-student-form">
+      <span class="small muted">학생과 모든 상담기록을 삭제합니다 (삭제 직전 자동 백업).</span>
+      <input type="hidden" name="confirm_name" id="confirm-name">
+      <button class="btn btn-sm btn-danger" type="submit">학생 삭제</button>
     </form>
   </div>
-  {% if item.files %}
-  <p><strong>첨부:</strong>
-    {% for f in item.files %}
-      <a href="{{ url_for('uploaded_file', filename=f.file_path) }}">{{ f.original_name }}</a>{% if not loop.last %}, {% endif %}
-    {% endfor %}
-  </p>
-  {% endif %}
-</section>
-{% else %}
-<section class="card"><p>상담 이력이 없습니다.</p></section>
-{% endfor %}
+</details>
 
 <script>
-  const generateBtn = document.getElementById('generate-ai-case');
+  document.getElementById('delete-student-form').addEventListener('submit', (e) => {
+    const name = window.prompt('삭제하려면 학생 이름을 정확히 입력하세요: ' + {{ student.name|tojson }});
+    if (!name) { e.preventDefault(); return; }
+    document.getElementById('confirm-name').value = name;
+  });
+
   const resultEl = document.getElementById('ai-case-result');
   const savedEl = document.getElementById('saved-case-concept');
-  const copyBtn = document.getElementById('copy-ai-to-saved');
-
-  copyBtn.addEventListener('click', () => {
-    if (!resultEl.value.trim()) return;
+  document.getElementById('copy-ai-to-saved').addEventListener('click', () => {
+    if (!resultEl.value.trim() || resultEl.value.startsWith('오류:')) return;
+    if (savedEl.value.trim() && !confirm('저장된 내용을 AI 결과로 바꿀까요? (저장 버튼을 눌러야 반영됩니다)')) return;
     savedEl.value = resultEl.value;
   });
 
-  generateBtn.addEventListener('click', async () => {
-    generateBtn.disabled = true;
-    generateBtn.textContent = '생성 중...';
-
-    try {
-      const resp = await fetch('{{ url_for("ai_case_conceptualization", student_id=student.id) }}', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ trigger: 'student_detail' })
-      });
+  const previewBtn = document.getElementById('preview-ai-case');
+  if (previewBtn) {
+    previewBtn.addEventListener('click', async () => {
+      const resp = await fetch('{{ url_for("ai_case_preview", student_id=student.id) }}');
       const data = await resp.json();
-      if (!resp.ok || !data.ok) {
-        resultEl.value = `오류: ${data.error || 'AI 생성에 실패했습니다.'}`;
-      } else {
-        resultEl.value = data.result;
+      resultEl.value = data.ok ? '[AI에 전송될 내용 미리보기]\n\n' + data.result : `오류: ${data.error}`;
+    });
+  }
+  const generateBtn = document.getElementById('generate-ai-case');
+  if (generateBtn) {
+    generateBtn.addEventListener('click', async () => {
+      generateBtn.disabled = true;
+      generateBtn.textContent = '생성 중... (최대 1분)';
+      try {
+        const { ok, data } = await window.postJSON('{{ url_for("ai_case_conceptualization", student_id=student.id) }}', {});
+        resultEl.value = ok && data.ok ? data.result : `오류: ${data.error || 'AI 생성에 실패했습니다.'}`;
+      } catch (e) {
+        resultEl.value = '오류: AI 요청 중 문제가 발생했습니다.';
+      } finally {
+        generateBtn.disabled = false;
+        generateBtn.textContent = '초안 생성';
       }
-    } catch (e) {
-      resultEl.value = '오류: AI 요청 중 문제가 발생했습니다.';
-    } finally {
-      generateBtn.disabled = false;
-      generateBtn.textContent = '사례개념화 초안 생성';
-    }
-  });
+    });
+  }
 </script>
 {% endblock %}

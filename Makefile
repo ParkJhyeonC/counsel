@@ -3,18 +3,18 @@ VENV ?= .venv
 PIP := $(VENV)/bin/pip
 PY := $(VENV)/bin/python
 
-.PHONY: setup run init clean
+.PHONY: setup run test clean
 
 setup:
 	$(PYTHON) -m venv $(VENV)
 	$(PIP) install --upgrade pip
-	$(PIP) install -r requirements.txt
+	$(PIP) install -r requirements.txt -r requirements-dev.txt
 
-init:
-	$(PY) -c "from app import init_db; init_db(); print('DB ready')"
-
-run: init
+run:
 	$(PY) app.py
+
+test:
+	$(PY) -m pytest -q
 
 clean:
 	rm -rf $(VENV) __pycache__ .pytest_cache

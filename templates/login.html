@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>잠금 - 상담일지</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body class="login-body">
+  <form method="post" class="card login-card">
+    <h1>🔒 상담일지</h1>
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% for category, message in messages %}<p class="{% if category == 'error' %}error-text{% else %}muted{% endif %}">{{ message }}</p>{% endfor %}
+    {% endwith %}
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="next" value="{{ request.args.get('next', '') }}">
+    <input type="password" name="password" placeholder="비밀번호" autofocus required autocomplete="current-password">
+    <button class="btn btn-primary" type="submit">열기</button>
+  </form>
+</body>
+</html>

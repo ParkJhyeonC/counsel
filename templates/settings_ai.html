@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
 <section class="card">
-  <h2>AI 설정</h2>
+  <div class="card-head"><h2>AI 설정</h2><a class="small" href="{{ url_for('settings') }}">← 설정</a></div>
   <p class="muted">웹앱에 API 키를 저장하면 학생 상세 페이지의 사례개념화 보조 기능에서 사용됩니다.</p>
 
   <table>
@@ -23,7 +23,7 @@
       <input type="password" name="api_key" placeholder="sk-..." autocomplete="off">
     </label>
     <button class="btn" type="submit" name="action" value="save">저장</button>
-    <button class="btn" type="submit" name="action" value="clear">저장 키 삭제</button>
+    <button class="btn btn-ghost" type="submit" name="action" value="clear" formnovalidate>저장 키 삭제</button>
   </form>
   <p class="muted">주의: 키는 로컬 DB(app_settings 테이블)에 평문으로 저장됩니다. 개인 PC에서만 사용하세요.</p>
 </section>
@@ -38,12 +38,7 @@
     statusEl.textContent = '확인 중...';
 
     try {
-      const resp = await fetch('{{ url_for("ai_settings_validate") }}', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ check: true })
-      });
-      const data = await resp.json();
+      const { data } = await window.postJSON('{{ url_for("ai_settings_validate") }}', { check: true });
       if (data.ok) {
         statusEl.textContent = `활성화됨: ${data.message}`;
       } else {

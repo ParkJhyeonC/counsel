@@ -1,58 +1,75 @@
 {% extends "base.html" %}
+{% block title %}통계·출력 - 상담일지{% endblock %}
 {% block content %}
-<section class="kpi-grid">
-  <article class="card kpi-card">
-    <p class="kpi-label">전체 상담 건수</p>
-    <p class="kpi-value">{{ total_count }}</p>
-  </article>
-  <article class="card kpi-card">
-    <p class="kpi-label">{{ selected_year }}년 상담 건수</p>
-    <p class="kpi-value">{{ selected_year_count }}</p>
-  </article>
-</section>
-
 <section class="card">
-  <h2>월간 상담 통계</h2>
-  <form method="get" class="search-form">
-    <label>연도 <input type="number" min="2000" max="2100" name="year" value="{{ selected_year }}"></label>
+  <div class="card-head">
+    <h2>나이스 · 공문 출력</h2>
+  </div>
+  <form method="get" action="{{ url_for('stats_neis_monthly_export') }}" class="search-form">
+    <label>연도 <input type="number" min="2000" max="2100" name="year" value="{{ selected_year }}" style="width:6rem"></label>
     <label>월
       <select name="month">
-        <option value="">선택</option>
         {% for m in range(1, 13) %}
-        <option value="{{ '%02d'|format(m) }}" {% if request.args.get('month', '') == ('%02d'|format(m)) %}selected{% endif %}>{{ m }}월</option>
+        <option value="{{ '%02d'|format(m) }}" {% if selected_month == ('%02d'|format(m)) %}selected{% endif %}>{{ m }}월</option>
         {% endfor %}
       </select>
     </label>
-    <button class="btn" type="submit">조회</button>
-    <a class="btn" href="{{ url_for('stats_neis_monthly_export', year=selected_year, month=request.args.get('month', '')) }}">월간통계(나이스 업로드) 엑셀 다운로드</a>
-    <a class="btn btn-secondary" href="{{ url_for('stats_annual_ledger', year=selected_year) }}" target="_blank">개인상담 운영대장 출력</a>
+    <button class="btn" type="submit">월간 통계 엑셀(나이스 업로드용)</button>
+    <a class="btn btn-secondary" href="{{ url_for('stats_annual_ledger', year=selected_year) }}" target="_blank">{{ selected_year }}년 개인상담 운영대장</a>
   </form>
+  <p class="muted small">나이스 엑셀의 '학년도'는 3월~다음해 2월 기준으로 자동 계산됩니다. 성별은 학생 정보에 입력한 값이 들어갑니다.</p>
+</section>
 
-  <div class="stats-bars">
-    {% set max_count = (monthly_stats | map(attribute='count') | max) if monthly_stats else 0 %}
-    {% for item in monthly_stats %}
-    <div class="stats-row">
-      <span class="stats-label">{{ item.month }}</span>
-      <div class="stats-track">
-        <div class="stats-fill" style="width: {{ (item.count / max_count * 100) if max_count > 0 else 0 }}%"></div>
-      </div>
-      <span class="stats-value">{{ item.count }}</span>
+<section class="kpi-grid">
+  <article class="card kpi-card"><p class="kpi-label">{{ selected_year }}년 상담</p><p class="kpi-value">{{ selected_year_count }}</p></article>
+  <article class="card kpi-card"><p class="kpi-label">전체 상담</p><p class="kpi-value">{{ total_count }}</p></article>
+</section>
+
+<div class="dashboard-grid">
+  <section class="card">
+    <div class="card-head">
+      <h2>{{ selected_year }}년 월별</h2>
+      <form method="get" class="button-row">
+        <a class="btn btn-sm btn-ghost" href="{{ url_for('stats', year=selected_year|int - 1) }}">◀</a>
+        <a class="btn btn-sm btn-ghost" href="{{ url_for('stats', year=selected_year|int + 1) }}">▶</a>
+      </form>
     </div>
-    {% endfor %}
-  </div>
-</section>
-
-<section class="card">
-  <h2>년간 상담 통계</h2>
-  <table>
-    <thead><tr><th>연도</th><th>상담 건수</th></tr></thead>
-    <tbody>
-      {% for row in yearly_stats %}
-      <tr><td>{{ row.year }}</td><td>{{ row.count }}</td></tr>
-      {% else %}
-      <tr><td colspan="2">상담 통계 데이터가 없습니다.</td></tr>
+    <div class="stats-bars">
+      {% set max_count = (monthly_stats | map(attribute='count') | max) if monthly_stats else 0 %}
+      {% for item in monthly_stats %}
+      <div class="stats-row">
+        <span class="stats-label">{{ item.label }}</span>
+        <div class="stats-track"><div class="stats-fill" style="width: {{ (item.count / max_count * 100) if max_count > 0 else 0 }}%"></div></div>
+        <span class="stats-value">{{ item.count }}</span>
+      </div>
       {% endfor %}
-    </tbody>
-  </table>
-</section>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>{{ selected_year }}년 유형별</h2>
+    <div class="stats-bars">
+      {% set tmax = (type_stats | map(attribute='count') | max) if type_stats else 0 %}
+      {% for row in type_stats %}
+      <div class="stats-row">
+        <span class="stats-label">{{ row.type }}</span>
+        <div class="stats-track"><div class="stats-fill" style="width: {{ (row.count / tmax * 100) if tmax > 0 else 0 }}%"></div></div>
+        <span class="stats-value">{{ row.count }}</span>
+      </div>
+      {% else %}
+      <p class="empty">기록이 없습니다.</p>
+      {% endfor %}
+    </div>
+    <h2 style="margin-top:1.2rem">연도별</h2>
+    <table class="compact">
+      <tbody>
+        {% for row in yearly_stats %}
+        <tr><td><a href="{{ url_for('stats', year=row.year) }}">{{ row.year }}년</a></td><td>{{ row.count }}건</td></tr>
+        {% else %}
+        <tr><td class="empty">기록이 없습니다.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+</div>
 {% endblock %}

@@ -1,0 +1,36 @@
+{% macro schedule_item(row, next_url, show_date=False) -%}
+<li class="sched-item status-{{ row.status }}">
+  <div class="sched-main">
+    <span class="sched-when">
+      {% if show_date %}{{ row.schedule_date | kdate }} <small class="muted">{{ row.schedule_date | relday }}</small>{% endif %}
+      {{ row.schedule_time or ('' if show_date else '시간 미정') }}
+    </span>
+    <span class="sched-title">
+      {% if row.student_id %}<a href="{{ url_for('student_detail', student_id=row.student_id) }}">{{ row.student_name }}</a>{% if row.grade %} <small class="muted">{{ row.grade }}-{{ row.class_no }}</small>{% endif %} · {% endif %}{{ row.title }}
+    </span>
+  </div>
+  <div class="sched-actions">
+    {% if row.status == 'planned' %}
+      <a class="btn btn-sm" href="{{ url_for('new_log', schedule_id=row.id) }}">기록하기</a>
+      <form method="post" action="{{ url_for('schedule_set_status', schedule_id=row.id) }}" class="inline-form">
+        <input type="hidden" name="status" value="canceled">
+        <input type="hidden" name="next" value="{{ next_url }}">
+        <button class="btn btn-sm btn-ghost" type="submit" title="상담이 이뤄지지 않았을 때">취소</button>
+      </form>
+    {% else %}
+      <span class="badge badge-{{ row.status }}">{{ status_labels.get(row.status, row.status) }}</span>
+    {% endif %}
+  </div>
+</li>
+{%- endmacro %}
+
+{% macro type_chips(counsel_types, selected, name='type', required=True) -%}
+<div class="chip-group" role="radiogroup">
+  {% for ct in counsel_types %}
+  <label class="chip">
+    <input type="radio" name="{{ name }}" value="{{ ct.name }}" {% if selected == ct.name %}checked{% endif %} {% if required %}required{% endif %}>
+    <span>{{ ct.name }}</span>
+  </label>
+  {% endfor %}
+</div>
+{%- endmacro %}

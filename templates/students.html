@@ -1,64 +1,112 @@
 {% extends "base.html" %}
+{% block title %}학생 - 상담일지{% endblock %}
 {% block content %}
 <section class="card">
-  <div class="page-intro">
-    <div>
-      <h2>학생 등록</h2>
-      <p class="muted">수기 입력 또는 명렬표 엑셀 업로드 중 편한 방식을 선택하세요.</p>
+  <div class="card-head">
+    <h2>학생 <span class="muted small">총 {{ total_students }}명{% if q or grade_f or class_f %} · 검색 결과 {{ students | length }}명{% endif %}</span></h2>
+    <div class="button-row">
+      <a class="btn btn-sm btn-secondary" href="#add-student" onclick="document.getElementById('add-student').open = true">+ 학생 추가</a>
+      <a class="btn btn-sm btn-secondary" href="#import" onclick="document.getElementById('import').open = true">명렬표 가져오기</a>
     </div>
-    <a class="btn btn-secondary" href="{{ url_for('new_log') }}">상담일지 작성으로 이동</a>
   </div>
-  <form method="post" class="grid-form">
-    <input type="hidden" name="form_action" value="manual">
-    <label>학번 <input name="student_no" required></label>
-    <label>이름 <input name="name" required></label>
-    <label>학년 <input name="grade" placeholder="예: 1"></label>
-    <label>반 <input name="class_no" placeholder="예: 4"></label>
-    <label>반명(자동생성 가능) <input name="class_name" placeholder="예: 1-4"></label>
-    <label>담임선생님 <input name="homeroom_teacher" placeholder="예: 정은아"></label>
-    <label>연락처 <input name="phone"></label>
-    <label>보호자 연락처 <input name="guardian_phone"></label>
-    <label class="full">비고 <textarea name="note" rows="2"></textarea></label>
-    <button class="btn" type="submit">학생 저장</button>
-  </form>
-</section>
 
-<section class="card">
-  <h2>명렬표 엑셀 일괄 등록</h2>
-  <p class="muted">엑셀 파일의 모든 시트(아래 탭)를 순회하여 학생을 등록/갱신합니다. 시트명(예: 1-4)에서 학년/반을 읽고, 상단의 "담임: OOO" 정보도 함께 저장합니다.</p>
-  <form method="post" enctype="multipart/form-data" class="grid-form">
-    <input type="hidden" name="form_action" value="import_excel">
-    <label class="full">엑셀 파일 (.xlsx)
-      <input type="file" name="student_excel" accept=".xlsx" required>
-    </label>
-    <button class="btn" type="submit">엑셀 일괄등록 실행</button>
-    <p class="form-hint full">※ 파일의 모든 시트를 자동으로 읽어 반영합니다.</p>
-  </form>
-</section>
-
-<section class="card">
-  <h2>학생 조회</h2>
-  <form method="get" class="search-form">
-    <input name="q" value="{{ q }}" placeholder="학번/이름/학년/반/담임 검색">
+  <form method="get" class="search-form" id="filter-form">
+    <input name="q" value="{{ q }}" placeholder="이름 · 학번 · 반(1-3) · 담임" type="search">
+    <select name="grade" id="grade-filter">
+      <option value="">전체 학년</option>
+      {% for gr in grades %}<option value="{{ gr }}" {% if gr == grade_f %}selected{% endif %}>{{ gr }}학년</option>{% endfor %}
+    </select>
+    <select name="class_no" id="class-filter">
+      <option value="">전체 반</option>
+    </select>
+    <select name="sort">
+      <option value="class" {% if sort == 'class' %}selected{% endif %}>반 순</option>
+      <option value="recent" {% if sort == 'recent' %}selected{% endif %}>최근 상담 순</option>
+      <option value="count" {% if sort == 'count' %}selected{% endif %}>상담 많은 순</option>
+    </select>
     <button class="btn" type="submit">검색</button>
+    {% if q or grade_f or class_f or sort != 'class' %}<a class="btn btn-ghost" href="{{ url_for('students') }}">초기화</a>{% endif %}
   </form>
 
-  <table>
-    <thead><tr><th>학번</th><th>이름</th><th>학년</th><th>반</th><th>담임</th><th>상세</th></tr></thead>
+  <table class="clickable-rows">
+    <thead><tr><th>반</th><th>학번</th><th>이름</th><th>담임</th><th>상담</th><th>최근 상담</th><th></th></tr></thead>
     <tbody>
       {% for s in students %}
-      <tr>
+      <tr data-href="{{ url_for('student_detail', student_id=s.id) }}">
+        <td>{% if s.grade %}{{ s.grade }}-{{ s.class_no }}{% else %}{{ s.class_name or '-' }}{% endif %}</td>
         <td>{{ s.student_no }}</td>
-        <td>{{ s.name }}</td>
-        <td>{{ s.grade or '-' }}</td>
-        <td>{{ s.class_no or s.class_name or '-' }}</td>
+        <td><a href="{{ url_for('student_detail', student_id=s.id) }}"><strong>{{ s.name }}</strong></a></td>
         <td>{{ s.homeroom_teacher or '-' }}</td>
-        <td><a href="{{ url_for('student_detail', student_id=s.id) }}">이력 보기</a></td>
+        <td>{% if s.log_count %}{{ s.log_count }}회{% else %}<span class="muted">-</span>{% endif %}</td>
+        <td>{% if s.last_date %}{{ s.last_date[5:].replace('-', '/') }} <small class="muted">{{ s.last_date | relday }}</small>{% else %}<span class="muted">-</span>{% endif %}</td>
+        <td><a class="btn btn-sm btn-ghost" href="{{ url_for('new_log', student_id=s.id) }}">기록</a></td>
       </tr>
       {% else %}
-      <tr><td colspan="6">등록된 학생이 없습니다.</td></tr>
+      <tr><td colspan="7" class="empty">
+        {% if total_students == 0 %}아직 등록된 학생이 없습니다. 위의 <b>명렬표 가져오기</b>로 한 번에 등록하세요.{% else %}조건에 맞는 학생이 없습니다.{% endif %}
+      </td></tr>
       {% endfor %}
     </tbody>
   </table>
 </section>
+
+<details class="card fold-card" id="add-student" {% if total_students == 0 %}open{% endif %}>
+  <summary><h2>학생 직접 추가</h2></summary>
+  <form method="post" class="grid-form">
+    <input type="hidden" name="form_action" value="manual">
+    <label>이름 <input name="name" required value="{{ q if q and not q.isdigit() else '' }}"></label>
+    <label>학번 <input name="student_no" required placeholder="예: 10305"></label>
+    <label>학년 <input name="grade" placeholder="예: 1" inputmode="numeric"></label>
+    <label>반 <input name="class_no" placeholder="예: 3" inputmode="numeric"></label>
+    <label>담임 <input name="homeroom_teacher"></label>
+    <label>성별
+      <select name="gender"><option value="">-</option><option value="남">남</option><option value="여">여</option></select>
+    </label>
+    <label>학생 연락처 <input name="phone"></label>
+    <label>보호자 연락처 <input name="guardian_phone"></label>
+    <label class="full">메모 <textarea name="note" rows="2"></textarea></label>
+    <div class="full button-row">
+      <button class="btn" type="submit">저장</button>
+      <button class="btn btn-secondary" type="submit" name="after" value="log">저장하고 바로 상담 기록</button>
+    </div>
+  </form>
+</details>
+
+<details class="card fold-card" id="import" {% if total_students == 0 %}open{% endif %}>
+  <summary><h2>명렬표 엑셀 가져오기</h2></summary>
+  <p class="muted small">
+    시트 이름을 <b>1-3</b>처럼 학년-반으로 만들고, A열에 번호·B열에 이름을 두면 모든 시트를 한 번에 읽습니다.
+    시트 위쪽에 "담임: 홍길동"이 있으면 담임도 저장합니다. 학번은 학년+반(2자리)+번호(2자리)로 만들어집니다(예: 1학년 3반 5번 → 10305).<br>
+    이미 같은 학번에 <b>다른 이름</b>이 있으면 기존 상담기록 보호를 위해 덮어쓰지 않고 알려 드립니다.
+  </p>
+  <form method="post" enctype="multipart/form-data" class="button-row">
+    <input type="hidden" name="form_action" value="import_excel">
+    <input type="file" name="student_excel" accept=".xlsx" required>
+    <button class="btn" type="submit">가져오기</button>
+  </form>
+</details>
+
+<script>
+  const gradeClassMap = {{ grade_class_map | tojson }};
+  const gradeFilter = document.getElementById('grade-filter');
+  const classFilter = document.getElementById('class-filter');
+  const selectedClass = {{ class_f | tojson }};
+  function fillClasses() {
+    const classes = gradeFilter.value ? (gradeClassMap[gradeFilter.value] || []) : [];
+    classFilter.innerHTML = '<option value="">전체 반</option>';
+    classes.forEach((c) => {
+      const opt = document.createElement('option');
+      opt.value = c; opt.textContent = `${c}반`;
+      if (c === selectedClass) opt.selected = true;
+      classFilter.appendChild(opt);
+    });
+  }
+  gradeFilter.addEventListener('change', () => { fillClasses(); document.getElementById('filter-form').requestSubmit(); });
+  classFilter.addEventListener('change', () => document.getElementById('filter-form').requestSubmit());
+  document.querySelector('select[name="sort"]').addEventListener('change', () => document.getElementById('filter-form').requestSubmit());
+  fillClasses();
+  document.querySelectorAll('tr[data-href]').forEach((tr) => {
+    tr.addEventListener('click', (e) => { if (!e.target.closest('a,button')) window.location.href = tr.dataset.href; });
+  });
+</script>
 {% endblock %}

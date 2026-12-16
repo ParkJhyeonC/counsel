@@ -3,31 +3,40 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>상담일지 관리</title>
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <title>{% block title %}상담일지{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
 </head>
 <body>
   <header class="app-header">
     <div class="header-inner">
-      <h1 class="logo"><a href="{{ url_for('index') }}">고등학교 상담일지 관리</a></h1>
+      <a class="logo" href="{{ url_for('index') }}">상담일지</a>
       <nav class="top-nav">
-        <a class="nav-link {% if request.path == '/' %}active{% endif %}" href="{{ url_for('index') }}">홈</a>
-        <a class="nav-link {% if request.path.startswith('/students') %}active{% endif %}" href="{{ url_for('students') }}">학생관리</a>
-        <a class="nav-link {% if request.path.startswith('/logs/new') %}active{% endif %}" href="{{ url_for('new_log') }}">상담일지 작성</a>
-        <a class="nav-link {% if request.path.startswith('/schedule') %}active{% endif %}" href="{{ url_for('schedule') }}">상담 일정</a>
-        <a class="nav-link {% if request.path.startswith('/stats') %}active{% endif %}" href="{{ url_for('stats') }}">상담 통계</a>
-        <a class="nav-link {% if request.path.startswith('/settings/counsel-types') %}active{% endif %}" href="{{ url_for('counsel_types_settings') }}">상담유형</a>
-        <a class="nav-link {% if request.path.startswith('/settings/ai') %}active{% endif %}" href="{{ url_for('ai_settings') }}">AI 설정</a>
+        <a class="nav-link {% if request.path == '/' %}active{% endif %}" href="{{ url_for('index') }}">오늘</a>
+        <a class="nav-link {% if request.path.startswith('/students') %}active{% endif %}" href="{{ url_for('students') }}">학생</a>
+        <a class="nav-link {% if request.path.startswith('/schedule') %}active{% endif %}" href="{{ url_for('schedule') }}">일정</a>
+        <a class="nav-link {% if request.path.startswith('/stats') %}active{% endif %}" href="{{ url_for('stats') }}">통계·출력</a>
+        <a class="nav-link {% if request.path.startswith('/settings') %}active{% endif %}" href="{{ url_for('settings') }}">설정</a>
       </nav>
+      <div class="header-tools">
+        <div class="student-picker header-search" data-mode="navigate" data-input-id="global-search" data-placeholder="학생 찾기 ( / )"></div>
+        <a class="btn btn-primary" href="{{ url_for('new_log') }}">+ 상담 기록</a>
+        {% if password_enabled %}
+        <form method="post" action="{{ url_for('logout') }}" class="inline-form">
+          <button class="btn btn-ghost" type="submit" title="자리 비울 때 잠그기">🔒 잠금</button>
+        </form>
+        {% endif %}
+      </div>
     </div>
   </header>
 
   <main>
-    {% with messages = get_flashed_messages() %}
+    {% with messages = get_flashed_messages(with_categories=true) %}
       {% if messages %}
         <ul class="flashes">
-          {% for message in messages %}
-            <li>{{ message }}</li>
+          {% for category, message in messages %}
+            <li class="{% if category == 'error' %}flash-error{% else %}flash-ok{% endif %}">{{ message }}</li>
           {% endfor %}
         </ul>
       {% endif %}

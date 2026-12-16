@@ -1,79 +1,11 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="editor-head">
-  <h1 class="page-title">기록 고치기</h1>
-  <a href="{{ url_for('student_detail', student_id=log.student_id) }}">학생 화면으로</a>
-  <button class="btn" type="submit" form="edit-log-form">저장 <span class="kbd-hint">Ctrl+Enter</span></button>
+  <a class="back-link" href="{{ url_for('student_detail', student_id=log.student_id) }}">← 학생 화면</a>
+  <h1 class="page-title">상담 기록 고치기</h1>
 </div>
-<form method="post" class="editor" id="edit-log-form" data-server-errors="{{ (g.field_errors or {}) | tojson | forceescape }}" data-posted="{{ (g.posted or {}) | tojson | forceescape }}" data-busy data-guard data-validate>
-  <section class="card editor-meta stack-form" aria-labelledby="meta-title">
-    <h2 id="meta-title">기본</h2>
-    <label for="student-select">학생</label>
-    <select name="student_id" id="student-select" required data-student-search>
-      <option value="">선택하세요</option>
-      {% for s in students %}
-      <option value="{{ s.id }}" data-grade="{{ s.grade or '' }}" data-class="{{ s.class_no or '' }}" {% if log.student_id == s.id %}selected{% endif %}>{{ s.class_name or ((s.grade or '-') ~ '-' ~ (s.class_no or '-')) }} {{ s.name }} ({{ s.student_no }})</option>
-      {% endfor %}
-    </select>
-    <div class="sub-fold">
-      <p class="sub-fold-title">학년·반으로 좁히기</p>
-      <div class="two-col">
-        <label>학년<select id="grade-filter"><option value="">전체</option>{% for grade in grades %}<option value="{{ grade }}">{{ grade }}학년</option>{% endfor %}</select></label>
-        <label>반<select id="class-filter"><option value="">전체</option></select></label>
-      </div>
-      <p class="form-hint" id="edit-student-filter-hint"></p>
-    </div>
-    <div class="two-col">
-      <label>상담일 <input type="date" name="date" value="{{ log.date }}" required></label>
-      <label>교시·시간 <input name="counsel_period" value="{{ log.counsel_period or '' }}" placeholder="예: 3교시"></label>
-    </div>
-    <label for="type-select">유형</label>
-    <select name="type" id="type-select" required></select>
-    <label for="media-select">방법</label>
-    <select name="media_type" id="media-select" required>
-      <option value="면담" {% if (log.media_type or '면담') == '면담' %}selected{% endif %}>면담</option>
-      <option value="전화상담" {% if log.media_type in ['전화', '전화상담'] %}selected{% endif %}>전화상담</option>
-      <option value="사이버상담" {% if log.media_type in ['사이버', '사이버상담'] %}selected{% endif %}>사이버상담</option>
-    </select>
-    <div class="sub-fold">
-      <p class="sub-fold-title">NEIS 분류·소요시간</p>
-      <label>대분류
-        <select name="main_category" id="main-category-select" required>
-          <option value="상담" {% if (log.main_category or '상담') == '상담' %}selected{% endif %}>상담</option>
-          <option value="검사" {% if log.main_category == '검사' %}selected{% endif %}>검사</option>
-          <option value="자문" {% if log.main_category == '자문' %}selected{% endif %}>자문</option>
-        </select>
-      </label>
-      <label>중분류 <select name="sub_category" id="sub-category-select" required></select></label>
-      <label>소요시간(분) <input type="number" name="duration_minutes" min="1" step="1" value="{{ log.duration_minutes or '' }}" placeholder="예: 40"></label>
-    </div>
-  </section>
-
-  <section class="editor-main stack-form" aria-labelledby="body-title">
-    <h2 id="body-title" class="sr-only">상담 내용</h2>
-    <label for="log-summary">한 줄 요약</label>
-    <input id="log-summary" name="summary" value="{{ log.summary }}" required autocomplete="off" maxlength="200">
-    <label for="log-detail">내용</label>
-    <textarea id="log-detail" name="detail" rows="16" class="editor-text" autocomplete="off">{{ log.detail }}</textarea>
-    <label for="log-plan">실천 계획 · 다음 할 일</label>
-    <textarea id="log-plan" name="action_plan" rows="2" autocomplete="off">{{ log.action_plan }}</textarea>
-    <label>다음 상담일 <input type="date" name="next_date" value="{{ log.next_date or '' }}"></label>
-    <div class="button-row">
-      <button class="btn" type="submit">저장</button>
-      <a href="{{ url_for('student_detail', student_id=log.student_id) }}">취소</a>
-    </div>
-    <div class="editor-files">
-      <h3>첨부 파일</h3>
-      <ul>
-        {% for f in attachments %}
-        <li><a href="{{ url_for('uploaded_file', filename=f.file_path) }}">{{ f.original_name }}</a></li>
-        {% else %}
-        <li class="empty-state">첨부 파일이 없습니다.</li>
-        {% endfor %}
-      </ul>
-    </div>
-  </section>
-
+<form method="post" class="editor editor-b" id="edit-log-form" data-server-errors="{{ (g.field_errors or {}) | tojson | forceescape }}" data-posted="{{ (g.posted or {}) | tojson | forceescape }}" data-busy data-guard data-validate>
+  {% with mode='edit' %}{% include "_log_editor.html" %}{% endwith %}
   <aside class="editor-prev" aria-labelledby="prev-title" data-prev-logs data-url="{{ url_for('student_recent_logs', student_id=0) }}" data-exclude="{{ log.id }}">
     <h2 id="prev-title">지난 기록</h2>
     <div data-prev-body><p class="empty-state">불러오는 중…</p></div>
@@ -85,7 +17,7 @@
   const gradeFilter = document.getElementById('grade-filter');
   const classFilter = document.getElementById('class-filter');
   const studentSelect = document.getElementById('student-select');
-  const eh = document.getElementById('edit-student-filter-hint');
+  const eh = document.getElementById('student-filter-hint');
 
   function fillClassOptions() {
     const grade = gradeFilter.value;

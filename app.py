@@ -2846,6 +2846,7 @@ def create_app() -> Flask:
         return render_template(
             "new_log.html",
             schedule_slots=get_schedule_slots(),
+            yesterday_iso=(datetime.now().date() - timedelta(days=1)).isoformat(),
             students=student_rows,
             requested_student_id=int(requested_student) if requested_student.isdigit() else None,
             today_iso=datetime.now().date().isoformat(),
@@ -2977,6 +2978,9 @@ def create_app() -> Flask:
         )
         return render_template(
             "edit_log.html",
+            schedule_slots=get_schedule_slots(),
+            today_iso=datetime.now().date().isoformat(),
+            yesterday_iso=(datetime.now().date() - timedelta(days=1)).isoformat(),
             log=log_row,
             attachments=attachments,
             students=student_rows,

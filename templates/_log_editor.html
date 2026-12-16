@@ -1,0 +1,104 @@
+{# 기록 쓰기·고치기 공통 칸. mode = 'new' | 'edit' #}
+{% if mode == 'edit' %}
+  {% set v_student = log.student_id %}{% set v_date = log.date %}{% set v_period = log.counsel_period or '' %}
+  {% set v_media = log.media_type or '면담' %}{% set v_main = log.main_category or '상담' %}{% set v_dur = log.duration_minutes or '' %}
+  {% set v_summary = log.summary %}{% set v_detail = log.detail or '' %}{% set v_plan = log.action_plan or '' %}{% set v_next = log.next_date or '' %}
+{% else %}
+  {% set v_student = prefill_schedule.student_id if prefill_schedule else requested_student_id %}
+  {% set v_date = prefill_schedule.schedule_date if prefill_schedule else today_iso %}{% set v_period = prefill_schedule.schedule_time if prefill_schedule and prefill_schedule.schedule_time else '' %}
+  {% set v_media = '면담' %}{% set v_main = '상담' %}{% set v_dur = '' %}
+  {% set v_summary = prefill_schedule.title if prefill_schedule else '' %}{% set v_detail = prefill_schedule.note if prefill_schedule and prefill_schedule.note else '' %}{% set v_plan = '' %}{% set v_next = '' %}
+{% endif %}
+{% set v_media = '전화상담' if v_media in ['전화', '전화상담'] else ('사이버상담' if v_media in ['사이버', '사이버상담'] else '면담') %}
+<div class="steps">
+  <section class="card step" aria-labelledby="step1">
+    <h2 class="step-title" id="step1"><span class="step-no" aria-hidden="true">1</span>누구와</h2>
+    {% if mode == 'new' and prefill_schedule %}
+    <p class="step-note">잡혀 있던 일정 <b class="num">{{ prefill_schedule.schedule_date[5:] | replace('-', '/') }} {{ prefill_schedule.schedule_time or '' }}</b> · <span class="pii">{{ prefill_schedule.title }}</span> 에 이어서 써요. 저장하면 일정이 ‘기록함’이 됩니다.</p>
+    {% endif %}
+    <label for="student-select" class="field-label">학생</label>
+    <select name="student_id" id="student-select" required data-student-search>
+      <option value="">선택하세요</option>
+      {% for s in students %}
+      <option value="{{ s.id }}" data-grade="{{ s.grade or '' }}" data-class="{{ s.class_no or '' }}" {% if v_student == s.id %}selected{% endif %}>{{ s.class_name or ((s.grade or '-') ~ '-' ~ (s.class_no or '-')) }} {{ s.name }} ({{ s.student_no }})</option>
+      {% endfor %}
+    </select>
+    <div class="field-row narrow">
+      <label>학년으로 좁히기<select id="grade-filter"><option value="">전체</option>{% for grade in grades %}<option value="{{ grade }}" {% if mode == 'new' and prefill_schedule and prefill_schedule.grade == grade %}selected{% endif %}>{{ grade }}학년</option>{% endfor %}</select></label>
+      <label>반<select id="class-filter"><option value="">전체</option></select></label>
+    </div>
+    <p class="form-hint" id="student-filter-hint"></p>
+  </section>
+
+  <section class="card step" aria-labelledby="step2">
+    <h2 class="step-title" id="step2"><span class="step-no" aria-hidden="true">2</span>언제</h2>
+    <div class="pick-row" role="group" aria-label="상담일 빠르게 고르기">
+      <button type="button" class="pick" data-fill="#log-date" data-value="{{ today_iso }}">오늘</button>
+      <button type="button" class="pick" data-fill="#log-date" data-value="{{ yesterday_iso }}">어제</button>
+      <label class="sr-only" for="log-date">상담일</label>
+      <input type="date" id="log-date" name="date" value="{{ v_date }}" required class="pick-input">
+    </div>
+    <div class="pick-row" role="group" aria-label="교시 고르기">
+      {% for slot in schedule_slots %}<button type="button" class="pick" data-fill="#log-period" data-value="{{ slot }}">{{ slot }}</button>{% endfor %}
+      <button type="button" class="pick" data-fill="#log-period" data-value="점심시간">점심</button>
+      <button type="button" class="pick" data-fill="#log-period" data-value="방과후">방과후</button>
+      <label class="sr-only" for="log-period">교시·시간 직접 쓰기</label>
+      <input id="log-period" name="counsel_period" value="{{ v_period }}" placeholder="직접 쓰기" class="pick-input period-input" autocomplete="off">
+    </div>
+  </section>
+
+  <section class="card step" aria-labelledby="step3">
+    <h2 class="step-title" id="step3"><span class="step-no" aria-hidden="true">3</span>어떤 상담</h2>
+    <label for="type-select" class="field-label">유형</label>
+    <select name="type" id="type-select" required data-type-chips></select>
+    <fieldset class="seg-field">
+      <legend class="field-label">방법</legend>
+      <div class="seg-radio">
+        {% for m, label in [('면담','면담'),('전화상담','전화'),('사이버상담','사이버')] %}
+        <label><input type="radio" name="media_type" value="{{ m }}"{% if v_media == m %} checked{% endif %}><span>{{ label }}</span></label>
+        {% endfor %}
+      </div>
+    </fieldset>
+    <div class="field-row three">
+      <label>NEIS 대분류
+        <select name="main_category" id="main-category-select" required>
+          {% for m in ['상담', '검사', '자문'] %}<option value="{{ m }}"{% if v_main == m %} selected{% endif %}>{{ m }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>중분류 <select name="sub_category" id="sub-category-select" required></select></label>
+      <label>소요시간(분) <input type="number" name="duration_minutes" min="1" step="1" value="{{ v_dur }}" placeholder="예: 40" inputmode="numeric"></label>
+    </div>
+  </section>
+
+  <section class="card step" aria-labelledby="step4">
+    <h2 class="step-title" id="step4"><span class="step-no" aria-hidden="true">4</span>나눈 이야기</h2>
+    <label for="log-summary" class="field-label">한 줄 요약</label>
+    <input id="log-summary" name="summary" value="{{ v_summary }}" required autocomplete="off" maxlength="200" placeholder="예: 진로 고민, 부모님과 갈등">
+    <label for="log-detail" class="field-label">내용</label>
+    <textarea id="log-detail" name="detail" rows="12" class="editor-text" autocomplete="off" placeholder="나눈 이야기, 학생의 말, 관찰한 것">{{ v_detail }}</textarea>
+    <label for="log-plan" class="field-label">실천 계획 · 다음 할 일</label>
+    <textarea id="log-plan" name="action_plan" rows="2" autocomplete="off">{{ v_plan }}</textarea>
+    <div class="field-row">
+      <label>다음 상담일 <input type="date" name="next_date" value="{{ v_next }}"></label>
+      {% if mode == 'new' %}<label>첨부 파일 <input type="file" name="attachments" multiple></label>{% endif %}
+    </div>
+    {% if mode == 'edit' %}
+    <div class="editor-files">
+      <h3>첨부 파일</h3>
+      <ul>
+        {% for f in attachments %}
+        <li><a href="{{ url_for('uploaded_file', filename=f.file_path) }}">{{ f.original_name }}</a></li>
+        {% else %}
+        <li class="empty-state">첨부 파일이 없습니다.</li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+  </section>
+
+  <div class="save-bar">
+    <span class="form-hint">Ctrl + Enter 로 바로 저장</span>
+    <a class="btn btn-secondary" href="{{ url_for('student_detail', student_id=log.student_id) if mode == 'edit' else url_for('index') }}">취소</a>
+    <button class="btn" type="submit">저장</button>
+  </div>
+</div>

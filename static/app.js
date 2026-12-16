@@ -410,6 +410,75 @@
     });
   }
 
+  /* ---------- 기록 쓰기: 유형 select → 알약 칩, 날짜·교시 빠른 버튼 ---------- */
+  function initTypeChips() {
+    document.querySelectorAll('select[data-type-chips]').forEach(function (select, n) {
+      var box = document.createElement('div');
+      box.className = 'chip-row type-chip-box';
+      box.setAttribute('role', 'radiogroup');
+      box.setAttribute('aria-label', '상담 유형');
+      select.parentNode.insertBefore(box, select.nextSibling);
+      select.classList.add('is-chip-source');
+      var label = document.querySelector('label[for="' + select.id + '"]');
+      if (label) label.removeAttribute('for');
+      function build() {
+        box.innerHTML = '';
+        Array.prototype.forEach.call(select.options, function (opt) {
+          var l = document.createElement('label');
+          l.className = 'type-chip';
+          var r = document.createElement('input');
+          r.type = 'radio';
+          r.name = '_type_pick_' + n;
+          r.value = opt.value;
+          r.checked = opt.selected;
+          r.addEventListener('change', function () {
+            if (!r.checked) return;
+            select.value = r.value;
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+          });
+          var sp = document.createElement('span');
+          sp.textContent = opt.textContent;
+          l.appendChild(r); l.appendChild(sp);
+          box.appendChild(l);
+        });
+      }
+      function sync() {
+        box.querySelectorAll('input').forEach(function (r) { r.checked = r.value === select.value; });
+      }
+      build();
+      new MutationObserver(build).observe(select, { childList: true });
+      select.addEventListener('change', sync);
+      select.addEventListener('input', sync);
+      setTimeout(sync, 0);
+    });
+  }
+
+  function initPicks() {
+    var groups = {};
+    document.querySelectorAll('button.pick[data-fill]').forEach(function (b) {
+      var sel = b.dataset.fill;
+      (groups[sel] = groups[sel] || []).push(b);
+    });
+    Object.keys(groups).forEach(function (sel) {
+      var input = document.querySelector(sel);
+      if (!input) return;
+      var btns = groups[sel];
+      function sync() { btns.forEach(function (b) { b.setAttribute('aria-pressed', b.dataset.value === input.value ? 'true' : 'false'); }); }
+      btns.forEach(function (b) {
+        b.addEventListener('click', function () {
+          input.value = b.dataset.value;
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+          sync();
+        });
+      });
+      input.addEventListener('input', sync);
+      input.addEventListener('change', sync);
+      sync();
+      setTimeout(sync, 0);
+    });
+  }
+
   /* ---------- 더보기 메뉴 (위쪽 ⋯ 와 휴대폰 아래 더보기가 같은 메뉴를 연다) ---------- */
   function initMoreMenu() {
     var menu = document.getElementById('more-menu');
@@ -701,6 +770,8 @@
     initMask();
     initMoreMenu();
     initComposer();
+    initTypeChips();
+    initPicks();
     initValidation();
     initFlashes();
     initStudentSearch();

@@ -1,0 +1,8 @@
+{# 화면 여러 곳에서 쓰는 작은 조각 #}
+{% macro initials(name) -%}
+{%- set n = (name or '?') | trim -%}
+{{ n[1:3] if n | length >= 3 else n }}
+{%- endmacro %}
+{% macro avatar(name, key=0, size='md') -%}
+<span class="avatar avatar-{{ size }} av-{{ (key or 0) % 6 }}" aria-hidden="true">{{ initials(name) }}</span>
+{%- endmacro %}

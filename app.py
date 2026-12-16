@@ -469,7 +469,7 @@ def create_app() -> Flask:
         )
         latest_logs = query_db(
             """
-            SELECT l.id, l.date, l.type, l.counsel_period, s.name AS student_name,
+            SELECT l.id, s.id AS student_id, l.date, l.type, l.counsel_period, s.name AS student_name,
                    COALESCE(l.class_name_at, s.class_name) AS class_name, l.summary
             FROM counsel_logs l
             JOIN students s ON s.id = l.student_id
@@ -556,6 +556,62 @@ def create_app() -> Flask:
 
         weekday = "월화수목금토일"[today.weekday()]
         planned_today = sum(1 for r in today_rows if r["status"] == "planned")
+
+        # 방금 누구와 상담했나요: 오늘 잡힌 학생 먼저, 그다음 최근 기록한 학생
+        pick_students: list[dict[str, Any]] = []
+        seen_ids: set[int] = set()
+        for slot_row in timetable:
+            for r in slot_row["rows"]:
+                sid = r.get("student_id")
+                if sid and sid not in seen_ids and r["status"] == "planned":
+                    seen_ids.add(sid)
+                    pick_students.append({"id": sid, "name": r["student_name"], "class_name": r["class_name"], "meta": f"{slot_row['label']} 예정" if slot_row["label"] != "그 밖" else "오늘 예정"})
+        for r in query_db(
+            """
+            SELECT s.id, s.name, s.class_name, MAX(l.date) AS last_date
+            FROM counsel_logs l JOIN students s ON s.id = l.student_id
+            WHERE (s.status IS NULL OR s.status = '재학')
+            GROUP BY s.id ORDER BY MAX(l.date) DESC, MAX(l.id) DESC LIMIT 12
+            """
+        ):
+            if len(pick_students) >= 8:
+                break
+            if r["id"] in seen_ids:
+                continue
+            seen_ids.add(r["id"])
+            last = r["last_date"] or ""
+            meta = "오늘 기록" if last == today_text else (f"최근 {last[5:].replace('-', '/')}" if len(last) >= 10 else "최근")
+            pick_students.append({"id": r["id"], "name": r["name"], "class_name": r["class_name"], "meta": meta})
+
+        week_start = today - timedelta(days=today.weekday())
+        week_log_count = query_db(
+            "SELECT COUNT(*) AS n FROM counsel_logs WHERE date BETWEEN ? AND ?",
+            (week_start.isoformat(), today_text),
+            one=True,
+        )["n"]
+
+        # 오늘 흐름의 '지금' 선: 'N교시' 이름은 보통 시간표(9시 시작, 4교시 뒤 점심)로 어림한다.
+        now = datetime.now()
+        now_minutes = now.hour * 60 + now.minute
+        def slot_start(label: str) -> int | None:
+            m = re.fullmatch(r"\s*(\d+)\s*교시\s*", label)
+            if not m:
+                return None
+            n = int(m.group(1))
+            return 9 * 60 + (n - 1) * 60 + (50 if n >= 5 else 0)
+        now_index = None
+        if today.weekday() < 5 and 8 * 60 <= now_minutes <= 17 * 60 + 30:
+            now_index = len(timetable)
+            for i, slot_row in enumerate(timetable):
+                start = slot_start(slot_row["label"])
+                if start is None:
+                    now_index = i
+                    break
+                if start > now_minutes:
+                    now_index = i
+                    break
+        for i, slot_row in enumerate(timetable):
+            slot_row["past"] = now_index is not None and i < now_index or (now_index is None and today.weekday() < 5 and now_minutes > 17 * 60 + 30)
         return render_template(
             "index.html",
             students=students,
@@ -573,6 +629,11 @@ def create_app() -> Flask:
             today_iso=today_text,
             today_title=f"{today.month}월 {today.day}일 {weekday}요일",
             last_backup_text=last_backup_text,
+            pick_students=pick_students,
+            week_log_count=week_log_count,
+            now_index=now_index,
+            now_text=now.strftime("%H:%M"),
+            todo_count=planned_today + len(overdue_schedules),
         )
 
     @app.route("/backup/create", methods=["POST"])
@@ -2663,7 +2724,7 @@ def create_app() -> Flask:
             )
 
         if request.method == "POST":
-            student_id = request.form.get("student_id", "").strip()
+            student_id = request.form.get("student_id", "").strip() or request.form.get("student_id_other", "").strip()
             date = request.form.get("date", "").strip()
             date = normalize_iso_date(date) or date
             log_type = request.form.get("type", "").strip()

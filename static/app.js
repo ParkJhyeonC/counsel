@@ -381,6 +381,35 @@
     });
   }
 
+  /* ---------- 오늘: 방금 상담 카드 (학생 칩 ↔ 다른 학생 고르기, 자세히 쓰기 링크) ---------- */
+  function initComposer() {
+    document.querySelectorAll('form[data-composer]').forEach(function (form) {
+      var other = form.querySelector('[data-other-radio]');
+      var select = form.querySelector('[data-other-select]');
+      var link = form.querySelector('[data-detail-link]');
+      var base = link ? link.getAttribute('href') : '';
+      function current() {
+        var r = form.querySelector('input[name="student_id"]:checked');
+        if (r && r.value) return r.value;
+        return select ? select.value : '';
+      }
+      function sync() {
+        if (!link) return;
+        var id = current();
+        link.setAttribute('href', id ? base + (base.indexOf('?') < 0 ? '?' : '&') + 'student_id=' + encodeURIComponent(id) : base);
+      }
+      if (select && other) {
+        select.addEventListener('change', function () { if (select.value) other.checked = true; sync(); });
+        other.addEventListener('change', function () {
+          var search = select.parentNode.querySelector('.student-search input');
+          (search || select).focus();
+        });
+      }
+      form.addEventListener('change', sync);
+      sync();
+    });
+  }
+
   /* ---------- 더보기 메뉴 (위쪽 ⋯ 와 휴대폰 아래 더보기가 같은 메뉴를 연다) ---------- */
   function initMoreMenu() {
     var menu = document.getElementById('more-menu');
@@ -661,6 +690,7 @@
     initTabs();
     initMask();
     initMoreMenu();
+    initComposer();
     initValidation();
     initFlashes();
     initStudentSearch();

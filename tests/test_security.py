@@ -63,9 +63,10 @@ def test_quick_log_from_home(unlocked, app_module):
     conn.commit()
     sid = conn.execute("SELECT id FROM students").fetchone()[0]
     html = unlocked.get("/").get_data(as_text=True)
-    assert "빠른 기록" in html and "홍길동" in html and "오늘 교시표" in html
+    assert "방금 누구와 상담했나요" in html and "홍길동" in html and "오늘 흐름" in html
+    # 칩에 없는 학생은 '다른 학생'(student_id_other)으로 고른다
     resp = unlocked.post("/logs/new", data={
-        "student_id": str(sid), "date": "2026-03-05", "type": "진로", "summary": "진로 고민",
+        "student_id": "", "student_id_other": str(sid), "date": "2026-03-05", "type": "진로", "summary": "진로 고민",
         "main_category": "상담", "sub_category": "개인상담", "media_type": "면담", "_csrf": unlocked.csrf,
     })
     assert resp.status_code == 302

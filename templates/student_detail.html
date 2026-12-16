@@ -63,6 +63,23 @@
     <label>학번
       <input name="student_no" value="{{ student.student_no }}" required>
     </label>
+    <label>이름
+      <input name="name" value="{{ student.name }}" required>
+    </label>
+    <label>학년
+      <input name="grade" value="{{ student.grade or '' }}" inputmode="numeric">
+    </label>
+    <label>반
+      <input name="class_no" value="{{ student.class_no or '' }}" inputmode="numeric">
+    </label>
+    <label>담임선생님
+      <input name="homeroom_teacher" value="{{ student.homeroom_teacher or '' }}">
+    </label>
+    <label>상태
+      <select name="status">
+        {% for st in student_statuses %}<option value="{{ st }}" {% if st == student.status %}selected{% endif %}>{{ st }}</option>{% endfor %}
+      </select>
+    </label>
     <label>학생 연락처
       <input name="phone" value="{{ student.phone or '' }}" placeholder="010-0000-0000">
     </label>

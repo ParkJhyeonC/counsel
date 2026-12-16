@@ -47,7 +47,7 @@ from werkzeug.utils import secure_filename
 from openpyxl import Workbook, load_workbook
 
 BASE_DIR = Path(__file__).resolve().parent
-ALLOWED_EXTENSIONS = {"pdf", "png", "jpg", "jpeg", "doc", "docx", "hwp", "txt"}
+ALLOWED_EXTENSIONS = {"pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "doc", "docx", "hwp", "hwpx", "xls", "xlsx", "ppt", "pptx", "txt", "zip"}
 
 PROJECT_ROOT = BASE_DIR
 TEMPLATE_DIR = PROJECT_ROOT / "templates"
@@ -72,6 +72,7 @@ DATA_DIR = get_runtime_data_dir()
 DB_PATH = DATA_DIR / "counsel.db"
 UPLOAD_DIR = DATA_DIR / "uploads"
 BACKUP_DIR = DATA_DIR / "backups"
+PROMO_DIR = DATA_DIR / "tmp"
 DEFAULT_SERVER_HOST = "0.0.0.0"
 DEFAULT_SERVER_PORT = 5000
 DEFAULT_BROWSER_HOST = "localhost"
@@ -422,9 +423,9 @@ def create_app() -> Flask:
     @app.route("/")
     def index() -> str:
         students = query_db(
-            "SELECT id, student_no, name, class_name FROM students ORDER BY class_name, name"
+            "SELECT id, student_no, name, class_name FROM students WHERE (status IS NULL OR status = '재학') ORDER BY class_name, name"
         )
-        students_count = query_db("SELECT COUNT(*) AS count FROM students", one=True)["count"]
+        students_count = query_db("SELECT COUNT(*) AS count FROM students WHERE (status IS NULL OR status = '재학')", one=True)["count"]
         logs_count = query_db("SELECT COUNT(*) AS count FROM counsel_logs", one=True)["count"]
         latest_logs = query_db(
             """
@@ -612,8 +613,11 @@ def create_app() -> Flask:
         if not log_rows:
             return jsonify({"ok": False, "error": "이 학생의 상담일지가 없어 사례개념화를 생성할 수 없습니다."}), 400
 
-        student_label = f"{student['class_name'] or '-'} {student['name']}({student['student_no']})"
-        case_context = build_case_context_from_logs(student_label, log_rows)
+        # 이름·학번은 AI로 보내지 않습니다. 학년 정도만 남깁니다.
+        grade_text = (student["class_name"] or "").split("-")[0].strip()
+        student_label = f"{grade_text}학년 학생" if grade_text.isdigit() else "고등학생"
+        targets, others, teachers = collect_ai_mask_names(student["id"], student["name"])
+        case_context = build_case_context_from_logs(student_label, log_rows, targets, others, teachers)
 
         system_prompt = (
             "당신은 한국 고등학교 상담교사를 돕는 상담 수퍼바이저다. "
@@ -984,7 +988,7 @@ def create_app() -> Flask:
             """
             SELECT id, student_no, name, grade, class_no, class_name, guardian_phone
             FROM students
-            WHERE homeroom_teacher = ?
+            WHERE homeroom_teacher = ? AND (status IS NULL OR status = '재학')
             ORDER BY grade, class_no, name
             """,
             (teacher_name,),
@@ -1109,7 +1113,7 @@ def create_app() -> Flask:
             return redirect(url_for("homeroom_change_password"))
 
         students = query_db(
-            "SELECT id, student_no, name, grade, class_no, class_name, guardian_phone FROM students WHERE homeroom_teacher = ? ORDER BY grade, class_no, name",
+            "SELECT id, student_no, name, grade, class_no, class_name, guardian_phone FROM students WHERE homeroom_teacher = ? AND (status IS NULL OR status = '재학') ORDER BY grade, class_no, name",
             (teacher_name,),
         )
 
@@ -1501,7 +1505,7 @@ def create_app() -> Flask:
             """
             SELECT l.id, l.date, l.type, l.summary, l.detail, l.duration_minutes,
                    l.main_category, l.sub_category, l.media_type,
-                   s.student_no, s.grade
+                   s.student_no, COALESCE(l.grade_at, s.grade) AS grade
             FROM counsel_logs l
             JOIN students s ON s.id = l.student_id
             WHERE substr(l.date, 1, 7) = ?
@@ -1601,7 +1605,7 @@ def create_app() -> Flask:
             """
             SELECT l.id, l.date, l.type, l.summary, l.detail, l.action_plan,
                    l.counsel_period, l.duration_minutes,
-                   s.name AS student_name, s.grade, s.class_no
+                   s.name AS student_name, COALESCE(l.grade_at, s.grade) AS grade, COALESCE(l.class_no_at, s.class_no) AS class_no
             FROM counsel_logs l
             JOIN students s ON s.id = l.student_id
             WHERE substr(l.date, 1, 4) = ?
@@ -1645,7 +1649,7 @@ def create_app() -> Flask:
         prev_month = date(calendar_year - 1, 12, 1) if calendar_month == 1 else date(calendar_year, calendar_month - 1, 1)
         next_month = date(calendar_year + 1, 1, 1) if calendar_month == 12 else date(calendar_year, calendar_month + 1, 1)
 
-        student_rows = query_db("SELECT id, student_no, name, grade, class_no, class_name FROM students ORDER BY grade, class_no, name")
+        student_rows = query_db("SELECT id, student_no, name, grade, class_no, class_name FROM students WHERE (status IS NULL OR status = '재학') ORDER BY grade, class_no, name")
         grades, grade_class_map = get_grade_class_filters(student_rows)
         schedule_slots = get_schedule_slots()
         edit_schedule_id = request.values.get("edit_id", "").strip()
@@ -2079,7 +2083,7 @@ def create_app() -> Flask:
                     return redirect(url_for("absence_tracker"))
 
         student_rows = query_db(
-            "SELECT id, student_no, name, grade, class_no, class_name FROM students ORDER BY grade, class_no, name"
+            "SELECT id, student_no, name, grade, class_no, class_name FROM students WHERE (status IS NULL OR status = '재학') ORDER BY grade, class_no, name"
         )
         temp_holiday_rows = query_db("SELECT holiday_date, name FROM school_holidays ORDER BY holiday_date")
 
@@ -2192,8 +2196,20 @@ def create_app() -> Flask:
                     flash("엑셀 파일을 선택해 주세요.")
                 else:
                     try:
-                        imported, skipped = import_students_from_excel(excel_file.stream)
-                        flash(f"엑셀 일괄등록 완료: {imported}건 반영, {skipped}건 건너뜀")
+                        result = import_students_from_excel(excel_file.stream)
+                        flash(
+                            f"엑셀 일괄등록 완료: 새로 등록 {result['inserted']}명, 정보 갱신 {result['updated']}명, "
+                            f"건너뜀 {result['skipped']}건"
+                        )
+                        if result["conflicts"]:
+                            shown = ", ".join(result["conflicts"][:10])
+                            more = f" 외 {len(result['conflicts']) - 10}건" if len(result["conflicts"]) > 10 else ""
+                            flash(
+                                f"학번은 같은데 이름이 달라 덮어쓰지 않은 학생: {shown}{more}. "
+                                "새 학년도 명렬표라면 아래 '새 학년도 진급'을 이용해 주세요."
+                            )
+                        if result["bad_sheets"]:
+                            flash("학년-반을 읽지 못해 건너뛴 시트: " + ", ".join(result["bad_sheets"]))
                         return redirect(url_for("students"))
                     except Exception as exc:
                         flash(f"엑셀 처리 중 오류가 발생했습니다: {exc}")
@@ -2225,26 +2241,112 @@ def create_app() -> Flask:
                         flash("이미 등록된 학번입니다.")
 
         q = request.args.get("q", "").strip()
+        status_f = request.args.get("status", "active").strip() or "active"
+        sy = str(current_school_year())
+        where = ["s.student_no NOT IN ('NEIS_IMPORT')"]
+        params: list[Any] = []
+        if status_f == "active":
+            where.append(ACTIVE_SQL)
+        elif status_f == "stale":
+            where.append(ACTIVE_SQL + " AND COALESCE(s.school_year, '') < ?")
+            params.append(sy)
+        elif status_f in STUDENT_STATUSES:
+            where.append("COALESCE(s.status, '재학') = ?")
+            params.append(status_f)
         if q:
-            student_rows = query_db(
-                """
-                SELECT id, student_no, name, grade, class_no, class_name, homeroom_teacher, phone, guardian_phone, note
-                FROM students
-                WHERE student_no LIKE ? OR name LIKE ? OR class_name LIKE ? OR grade LIKE ? OR class_no LIKE ? OR homeroom_teacher LIKE ?
-                ORDER BY grade, class_no, name
-                """,
-                (f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%"),
+            where.append(
+                "(s.student_no LIKE ? OR s.name LIKE ? OR s.class_name LIKE ? OR s.grade LIKE ? OR s.class_no LIKE ? OR s.homeroom_teacher LIKE ?)"
             )
-        else:
-            student_rows = query_db(
-                """
-                SELECT id, student_no, name, grade, class_no, class_name, homeroom_teacher, phone, guardian_phone, note
-                FROM students
-                ORDER BY grade, class_no, name
-                """
-            )
+            params.extend([f"%{q}%"] * 6)
+        student_rows = query_db(
+            f"""
+            SELECT s.id, s.student_no, s.name, s.grade, s.class_no, s.class_name, s.homeroom_teacher,
+                   s.phone, s.guardian_phone, s.note, COALESCE(s.status, '재학') AS status, s.school_year
+            FROM students s
+            WHERE {" AND ".join(where)}
+            ORDER BY s.grade, CAST(s.class_no AS INTEGER), s.student_no, s.name
+            """,
+            tuple(params),
+        )
+        stale_row = query_db(
+            f"SELECT COUNT(*) AS cnt FROM students s WHERE {ACTIVE_SQL} AND COALESCE(s.school_year, '') < ? AND s.student_no != 'NEIS_IMPORT'",
+            (sy,),
+            one=True,
+        )
         grades, grade_class_map = get_grade_class_filters(student_rows)
-        return render_template("students.html", students=student_rows, q=q, grades=grades, grade_class_map=grade_class_map)
+        today_d = datetime.now().date()
+        return render_template(
+            "students.html",
+            students=student_rows,
+            q=q,
+            grades=grades,
+            grade_class_map=grade_class_map,
+            status_f=status_f,
+            stale_count=int(stale_row["cnt"] or 0) if stale_row else 0,
+            student_statuses=STUDENT_STATUSES,
+            # 1~4월: 올해 학년도(3월 전후 진급 작업), 5~12월: 다음 학년도
+            promo_year=today_d.year if today_d.month <= 4 else today_d.year + 1,
+        )
+
+    @app.route("/students/promotion", methods=["POST"])
+    def promotion_preview():
+        excel_file = request.files.get("student_excel")
+        if not excel_file or not excel_file.filename:
+            flash("새 학년도 명렬표 엑셀 파일을 선택해 주세요.")
+            return redirect(url_for("students") + "#promotion")
+        try:
+            parsed = parse_roster(excel_file.stream)
+        except Exception as exc:  # noqa: BLE001
+            flash(f"엑셀을 읽지 못했습니다: {exc}")
+            return redirect(url_for("students") + "#promotion")
+        if not parsed["rows"]:
+            flash("명렬표에서 학생을 찾지 못했습니다. 시트 이름(1-3)과 A열 번호·B열 이름을 확인해 주세요.")
+            return redirect(url_for("students") + "#promotion")
+        year_text = request.form.get("new_year", "").strip()
+        new_year = int(year_text) if year_text.isdigit() else datetime.now().year
+        token = secrets.token_hex(12)
+        PROMO_DIR.mkdir(parents=True, exist_ok=True)
+        for old in PROMO_DIR.glob("promo_*.json"):
+            old.unlink(missing_ok=True)
+        (PROMO_DIR / f"promo_{token}.json").write_text(json.dumps(parsed, ensure_ascii=False), encoding="utf-8")
+        plan = plan_promotion(parsed["rows"], new_year)
+        return render_template("promotion_preview.html", plan=plan, parsed=parsed, token=token, new_year=new_year)
+
+    @app.route("/students/promotion/apply", methods=["POST"])
+    def promotion_apply():
+        token = request.form.get("token", "")
+        year_text = request.form.get("new_year", "")
+        path = PROMO_DIR / f"promo_{token}.json"
+        if not re.fullmatch(r"[0-9a-f]{24}", token) or not path.exists() or not year_text.isdigit():
+            flash("미리보기가 만료되었습니다. 명렬표를 다시 올려 주세요.")
+            return redirect(url_for("students") + "#promotion")
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+        backup_name = create_backup_archive(trigger="before_promotion")
+        overrides = {
+            int(k[len("assign_"):]): v
+            for k, v in request.form.items()
+            if k.startswith("assign_") and k[len("assign_"):].isdigit() and v
+        }
+        plan = apply_promotion(parsed["rows"], int(year_text), overrides)
+        path.unlink(missing_ok=True)
+        flash(
+            f"{year_text}학년도 진급 처리 완료: 진급·유지 {len(plan['matches'])}명, 신입·전입 {len(plan['new'])}명, "
+            f"졸업 {len(plan['graduating'])}명. (적용 전 백업: {backup_name})"
+        )
+        if plan["ambiguous"]:
+            flash(
+                "동명이인이라 자동으로 정하지 못한 학생: "
+                + ", ".join(f"{a['row']['grade']}-{a['row']['class_no']} {a['row']['name']}" for a in plan["ambiguous"])
+                + ". 학생 상세 > 정보 수정에서 학번·학년·반을 직접 바꿔 주세요."
+            )
+        if plan["missing"]:
+            flash(
+                f"새 명렬표에 없는 재학생 {len(plan['missing'])}명은 그대로 두었습니다(전학·유예 등). "
+                "'지난 학년도' 필터로 확인해 상태를 바꿔 주세요."
+            )
+            return redirect(url_for("students", status="stale"))
+        return redirect(url_for("students"))
+
 
     @app.route("/logs")
     def logs_list() -> str:
@@ -2269,7 +2371,7 @@ def create_app() -> Flask:
             rows = query_db(
                 """
                 SELECT l.id, l.date, l.type, l.summary, s.id AS student_id, s.name AS student_name,
-                       s.grade, s.class_no, s.class_name
+                       COALESCE(l.grade_at, s.grade) AS grade, COALESCE(l.class_no_at, s.class_no) AS class_no, COALESCE(l.class_name_at, s.class_name) AS class_name
                 FROM counsel_logs l
                 JOIN students s ON s.id = l.student_id
                 WHERE l.summary LIKE ? OR l.type LIKE ? OR s.name LIKE ? OR l.date LIKE ?
@@ -2284,7 +2386,7 @@ def create_app() -> Flask:
             rows = query_db(
                 """
                 SELECT l.id, l.date, l.type, l.summary, s.id AS student_id, s.name AS student_name,
-                       s.grade, s.class_no, s.class_name
+                       COALESCE(l.grade_at, s.grade) AS grade, COALESCE(l.class_no_at, s.class_no) AS class_no, COALESCE(l.class_name_at, s.class_name) AS class_name
                 FROM counsel_logs l
                 JOIN students s ON s.id = l.student_id
                 ORDER BY l.date DESC, l.created_at DESC
@@ -2301,7 +2403,7 @@ def create_app() -> Flask:
                 rows = query_db(
                     """
                     SELECT l.id, l.date, l.type, l.summary, s.id AS student_id, s.name AS student_name,
-                           s.grade, s.class_no, s.class_name
+                           COALESCE(l.grade_at, s.grade) AS grade, COALESCE(l.class_no_at, s.class_no) AS class_no, COALESCE(l.class_name_at, s.class_name) AS class_name
                     FROM counsel_logs l
                     JOIN students s ON s.id = l.student_id
                     WHERE l.summary LIKE ? OR l.type LIKE ? OR s.name LIKE ? OR l.date LIKE ?
@@ -2314,7 +2416,7 @@ def create_app() -> Flask:
                 rows = query_db(
                     """
                     SELECT l.id, l.date, l.type, l.summary, s.id AS student_id, s.name AS student_name,
-                           s.grade, s.class_no, s.class_name
+                           COALESCE(l.grade_at, s.grade) AS grade, COALESCE(l.class_no_at, s.class_no) AS class_no, COALESCE(l.class_name_at, s.class_name) AS class_name
                     FROM counsel_logs l
                     JOIN students s ON s.id = l.student_id
                     ORDER BY l.date DESC, l.created_at DESC
@@ -2335,7 +2437,11 @@ def create_app() -> Flask:
 
     @app.route("/logs/new", methods=["GET", "POST"])
     def new_log() -> str:
-        student_rows = query_db("SELECT id, student_no, name, grade, class_no, class_name FROM students ORDER BY grade, class_no, name")
+        requested_student = request.values.get("student_id", "").strip()
+        student_rows = query_db(
+            "SELECT id, student_no, name, grade, class_no, class_name FROM students WHERE (status IS NULL OR status = '재학') OR id = ? ORDER BY grade, class_no, name",
+            (int(requested_student) if requested_student.isdigit() else -1,),
+        )
         grades, grade_class_map = get_grade_class_filters(student_rows)
         schedule_id = request.values.get("schedule_id", "").strip()
         counsel_types = get_counsel_types()
@@ -2414,24 +2520,26 @@ def create_app() -> Flask:
                 for file in files:
                     if not file or file.filename == "":
                         continue
-                    if allowed_file(file.filename):
-                        original_name = file.filename
-                        ext = original_name.rsplit(".", 1)[1].lower()
-                        new_name = f"{uuid.uuid4().hex}.{ext}"
-                        save_path = UPLOAD_DIR / secure_filename(new_name)
-                        file.save(save_path)
-                        execute_db(
-                            """
-                            INSERT INTO attachments(log_id, file_path, original_name, created_at)
-                            VALUES (?, ?, ?, ?)
-                            """,
-                            (
-                                log_id,
-                                save_path.name,
-                                secure_filename(original_name),
-                                datetime.now().isoformat(timespec="seconds"),
-                            ),
-                        )
+                    if not allowed_file(file.filename):
+                        flash(f"첨부할 수 없는 파일 형식이라 건너뛰었습니다: {clean_display_filename(file.filename)}")
+                        continue
+                    original_name = file.filename
+                    ext = original_name.rsplit(".", 1)[1].lower()
+                    new_name = f"{uuid.uuid4().hex}.{ext}"
+                    save_path = UPLOAD_DIR / secure_filename(new_name)
+                    file.save(save_path)
+                    execute_db(
+                        """
+                        INSERT INTO attachments(log_id, file_path, original_name, created_at)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (
+                            log_id,
+                            save_path.name,
+                            clean_display_filename(original_name),
+                            datetime.now().isoformat(timespec="seconds"),
+                        ),
+                    )
 
                 if linked_schedule_id.isdigit():
                     execute_db(
@@ -2474,7 +2582,7 @@ def create_app() -> Flask:
         row = query_db(
             """
             SELECT l.id, l.date, l.type, l.summary, l.detail, l.counsel_period,
-                   s.id AS student_id, s.name AS student_name, s.grade, s.class_no, s.class_name
+                   s.id AS student_id, s.name AS student_name, COALESCE(l.grade_at, s.grade) AS grade, COALESCE(l.class_no_at, s.class_no) AS class_no, COALESCE(l.class_name_at, s.class_name) AS class_name
             FROM counsel_logs l
             JOIN students s ON s.id = l.student_id
             WHERE l.id = ?
@@ -2510,7 +2618,9 @@ def create_app() -> Flask:
             return redirect(url_for("students"))
 
         student_rows = query_db(
-            "SELECT id, student_no, name, grade, class_no, class_name FROM students ORDER BY grade, class_no, name"
+            "SELECT id, student_no, name, grade, class_no, class_name FROM students "
+            "WHERE (status IS NULL OR status = '재학') OR id = (SELECT student_id FROM counsel_logs WHERE id = ?) ORDER BY grade, class_no, name",
+            (log_id,),
         )
         counsel_types = get_counsel_types()
         grades, grade_class_map = get_grade_class_filters(student_rows)
@@ -2624,23 +2734,34 @@ def create_app() -> Flask:
             flash("학생을 찾을 수 없습니다.")
             return redirect(url_for("students"))
 
+        current = query_db("SELECT * FROM students WHERE id = ?", (student_id,), one=True)
         student_no = request.form.get("student_no", "").strip()
+        name = request.form.get("name", current["name"] or "").strip()
+        grade = request.form.get("grade", current["grade"] or "").strip()
+        class_no = request.form.get("class_no", current["class_no"] or "").strip()
+        homeroom_teacher = request.form.get("homeroom_teacher", current["homeroom_teacher"] or "").strip()
+        status = request.form.get("status", current["status"] or ACTIVE_STATUS).strip()
+        if status not in STUDENT_STATUSES:
+            status = ACTIVE_STATUS
         phone = request.form.get("phone", "").strip()
         guardian_phone = request.form.get("guardian_phone", "").strip()
         note = request.form.get("note", "").strip()
 
-        if not student_no:
-            flash("학번은 비워둘 수 없습니다.")
+        if not student_no or not name:
+            flash("학번과 이름은 비워둘 수 없습니다.")
             return redirect(url_for("student_detail", student_id=student_id))
 
+        class_name = f"{grade}-{class_no}" if grade and class_no else (current["class_name"] or "")
         try:
             execute_db(
                 """
                 UPDATE students
-                SET student_no = ?, phone = ?, guardian_phone = ?, note = ?
+                SET student_no = ?, name = ?, grade = ?, class_no = ?, class_name = ?, homeroom_teacher = ?,
+                    status = ?, phone = ?, guardian_phone = ?, note = ?
                 WHERE id = ?
                 """,
-                (student_no, phone, guardian_phone, note, student_id),
+                (student_no, name, grade or None, class_no or None, class_name or None, homeroom_teacher or None,
+                 status, phone, guardian_phone, note, student_id),
             )
             flash("학생 정보를 수정했습니다.")
         except sqlite3.IntegrityError:
@@ -2872,7 +2993,7 @@ def create_app() -> Flask:
     @app.route("/students/<int:student_id>")
     def student_detail(student_id: int) -> str:
         student = query_db(
-            "SELECT id, student_no, name, grade, class_no, class_name, homeroom_teacher, phone, guardian_phone, note FROM students WHERE id = ?",
+            "SELECT id, student_no, name, grade, class_no, class_name, homeroom_teacher, phone, guardian_phone, note, COALESCE(status, '재학') AS status, school_year FROM students WHERE id = ?",
             (student_id,),
             one=True,
         )
@@ -2909,11 +3030,14 @@ def create_app() -> Flask:
             logs=logs_with_files,
             case_concept=concept_row,
             case_concept_theories=CASE_CONCEPT_THEORIES,
+            student_statuses=STUDENT_STATUSES,
         )
 
     @app.route("/uploads/<path:filename>")
     def uploaded_file(filename: str):
-        return send_from_directory(UPLOAD_DIR, filename, as_attachment=True)
+        row = query_db("SELECT original_name FROM attachments WHERE file_path = ? ORDER BY id DESC LIMIT 1", (filename,), one=True)
+        download_name = (row["original_name"] if row and row["original_name"] else None) or filename
+        return send_from_directory(UPLOAD_DIR, filename, as_attachment=True, download_name=download_name)
 
     @app.route("/favicon.ico")
     def favicon():
@@ -3032,7 +3156,7 @@ def get_homeroom_account_by_name(name: str):
 def has_homeroom_students(name: str) -> bool:
     if not name:
         return False
-    row = query_db("SELECT COUNT(*) AS cnt FROM students WHERE homeroom_teacher = ?", (name,), one=True)
+    row = query_db("SELECT COUNT(*) AS cnt FROM students WHERE homeroom_teacher = ? AND (status IS NULL OR status = '재학')", (name,), one=True)
     return bool(row and row["cnt"])
 
 
@@ -3260,6 +3384,38 @@ def init_db() -> None:
         add_column_if_missing(conn, "counsel_schedules", "linked_log_id", "INTEGER")
         add_column_if_missing(conn, "unexcused_absences", "is_active", "INTEGER NOT NULL DEFAULT 1")
         add_column_if_missing(conn, "unexcused_absences", "return_date", "TEXT")
+        # 학년도 진급: 학생 상태·학년도, 상담 당시 학년/반 기록
+        add_column_if_missing(conn, "students", "status", "TEXT NOT NULL DEFAULT '재학'")
+        add_column_if_missing(conn, "students", "school_year", "TEXT")
+        conn.execute("UPDATE students SET school_year = ? WHERE school_year IS NULL OR school_year = ''", (str(current_school_year()),))
+        add_column_if_missing(conn, "counsel_logs", "grade_at", "TEXT")
+        add_column_if_missing(conn, "counsel_logs", "class_no_at", "TEXT")
+        add_column_if_missing(conn, "counsel_logs", "class_name_at", "TEXT")
+        conn.execute(
+            """
+            UPDATE counsel_logs SET
+                grade_at = (SELECT grade FROM students WHERE students.id = counsel_logs.student_id),
+                class_no_at = (SELECT class_no FROM students WHERE students.id = counsel_logs.student_id),
+                class_name_at = (SELECT class_name FROM students WHERE students.id = counsel_logs.student_id)
+            WHERE class_name_at IS NULL AND grade_at IS NULL
+            """
+        )
+        # 새 상담 기록에는 그때의 학년/반을 자동으로 함께 저장합니다(진급 뒤에도 지난 대장·통계가 바뀌지 않게).
+        conn.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS counsel_logs_snapshot_class
+            AFTER INSERT ON counsel_logs
+            WHEN NEW.grade_at IS NULL AND NEW.class_name_at IS NULL
+            BEGIN
+                UPDATE counsel_logs SET
+                    grade_at = (SELECT grade FROM students WHERE id = NEW.student_id),
+                    class_no_at = (SELECT class_no FROM students WHERE id = NEW.student_id),
+                    class_name_at = (SELECT class_name FROM students WHERE id = NEW.student_id)
+                WHERE id = NEW.id;
+            END
+            """
+        )
+        conn.commit()
         seed_default_counsel_types(conn)
     conn.close()
 
@@ -3616,48 +3772,221 @@ def safe_int(raw: str) -> int:
         return 0
 
 
-def import_students_from_excel(file_stream) -> tuple[int, int]:
-    wb = load_workbook(file_stream, data_only=True)
-    inserted_or_updated = 0
-    skipped = 0
+ACTIVE_STATUS = "재학"
+STUDENT_STATUSES = ["재학", "졸업", "전학", "기타"]
+ACTIVE_SQL = "(s.status IS NULL OR s.status = '재학')"
+PLACEHOLDER_STUDENT_NOS = ("NEIS_IMPORT",)
 
+
+def school_year_of(iso_date: str) -> int:
+    """3월~이듬해 2월을 한 학년도로 봅니다."""
+    d = date.fromisoformat(iso_date[:10])
+    return d.year if d.month >= 3 else d.year - 1
+
+
+def current_school_year() -> int:
+    return school_year_of(datetime.now().date().isoformat())
+
+
+ROSTER_NAME_PATTERN = re.compile(r"[가-힣A-Za-z][가-힣A-Za-z\s·.\-]{0,29}")
+
+
+def parse_roster(file_stream) -> dict[str, Any]:
+    """명렬표 엑셀을 읽어 학생 행 목록으로 만듭니다. 시트 이름 '1-3', A열 번호, B열 이름."""
+    wb = load_workbook(file_stream, data_only=True)
+    parsed: dict[str, Any] = {"rows": [], "skipped": 0, "bad_sheets": []}
     for ws in wb.worksheets:
         grade, class_no = parse_grade_class_from_text(ws.title)
+        if not grade or not class_no or not str(grade).isdigit() or not str(class_no).isdigit():
+            parsed["bad_sheets"].append(ws.title)
+            continue
+        grade, class_no = str(int(grade)), str(int(class_no))
         teacher = parse_homeroom_teacher(ws)
-        class_name = f"{grade}-{class_no}" if grade and class_no else ws.title
-
         for row in ws.iter_rows(min_row=1, max_col=3, values_only=True):
-            raw_no = row[0]
-            raw_name = row[1]
+            if len(row) < 2:
+                continue
+            raw_no, raw_name = row[0], row[1]
             if raw_no is None or raw_name is None:
                 continue
-
             no_text = str(raw_no).strip()
-            name = str(raw_name).strip()
+            if no_text.endswith(".0"):
+                no_text = no_text[:-2]
             if not re.fullmatch(r"\d+", no_text):
+                continue  # 머리글/빈 줄
+            name = re.sub(r"\s+", " ", str(raw_name)).strip()
+            if len(name) < 2 or not ROSTER_NAME_PATTERN.fullmatch(name):
+                parsed["skipped"] += 1
                 continue
-            if not re.fullmatch(r"[가-힣A-Za-z]{2,20}", name):
-                continue
-
             no = int(no_text)
-            student_no = f"{grade or 'X'}{int(class_no) if class_no.isdigit() else 0:02d}{no:02d}"
+            parsed["rows"].append(
+                {
+                    "idx": len(parsed["rows"]),
+                    "grade": grade,
+                    "class_no": class_no,
+                    "no": no,
+                    "name": name,
+                    "teacher": teacher or "",
+                    "student_no": f"{grade}{int(class_no):02d}{no:02d}",
+                }
+            )
+    return parsed
 
+
+def import_students_from_excel(file_stream) -> dict[str, Any]:
+    """같은 학년도 안에서 학생 추가/정보 갱신(진급 아님). 학번이 같아도 이름이 다르면 덮어쓰지 않습니다."""
+    parsed = parse_roster(file_stream)
+    result: dict[str, Any] = {
+        "inserted": 0, "updated": 0, "skipped": parsed["skipped"], "conflicts": [], "bad_sheets": parsed["bad_sheets"],
+    }
+    sy = str(current_school_year())
+    for r in parsed["rows"]:
+        existing = query_db("SELECT id, name FROM students WHERE student_no = ?", (r["student_no"],), one=True)
+        if existing and existing["name"] != r["name"]:
+            result["conflicts"].append(f"{r['student_no']}({existing['name']}→{r['name']})")
+            result["skipped"] += 1
+            continue
+        class_name = f"{r['grade']}-{r['class_no']}"
+        if existing:
             execute_db(
                 """
-                INSERT INTO students(student_no, name, grade, class_no, class_name, homeroom_teacher)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(student_no) DO UPDATE SET
-                    name = excluded.name,
-                    grade = excluded.grade,
-                    class_no = excluded.class_no,
-                    class_name = excluded.class_name,
-                    homeroom_teacher = excluded.homeroom_teacher
+                UPDATE students SET grade = ?, class_no = ?, class_name = ?,
+                    homeroom_teacher = COALESCE(?, homeroom_teacher), school_year = COALESCE(school_year, ?)
+                WHERE id = ?
                 """,
-                (student_no, name, grade or None, class_no or None, class_name, teacher or None),
+                (r["grade"], r["class_no"], class_name, r["teacher"] or None, sy, existing["id"]),
             )
-            inserted_or_updated += 1
+            result["updated"] += 1
+        else:
+            execute_db(
+                """
+                INSERT INTO students(student_no, name, grade, class_no, class_name, homeroom_teacher, school_year, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, '재학')
+                """,
+                (r["student_no"], r["name"], r["grade"], r["class_no"], class_name, r["teacher"] or None, sy),
+            )
+            result["inserted"] += 1
+    return result
 
-    return inserted_or_updated, skipped
+
+def plan_promotion(
+    rows: list[dict[str, Any]], new_year: int, max_grade: int = 3, overrides: dict[int, str] | None = None
+) -> dict[str, Any]:
+    """새 학년도 명렬표와 기존 재학생을 이름+학년으로 짝지어 진급 계획을 만듭니다(DB는 바꾸지 않음)."""
+    placeholders = ",".join("?" for _ in PLACEHOLDER_STUDENT_NOS)
+    active = [
+        dict(r)
+        for r in query_db(
+            f"SELECT s.id, s.student_no, s.name, s.grade, s.class_no, s.school_year FROM students s "
+            f"WHERE {ACTIVE_SQL} AND s.student_no NOT IN ({placeholders})",
+            PLACEHOLDER_STUDENT_NOS,
+        )
+    ]
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for st in active:
+        by_name.setdefault(st["name"], []).append(st)
+
+    used: set[int] = set()
+    plan: dict[str, Any] = {
+        "matches": [], "new": [], "ambiguous": [], "graduating": [], "missing": [],
+        "already_in_year": sum(1 for st in active if st["school_year"] == str(new_year)),
+    }
+    by_id = {st["id"]: st for st in active}
+    pending = []
+    for r in rows:
+        choice = (overrides or {}).get(r["idx"], "")
+        if choice == "new":
+            plan["new"].append(r)
+        elif choice.isdigit() and int(choice) in by_id and int(choice) not in used:
+            used.add(int(choice))
+            plan["matches"].append({"row": r, "student": by_id[int(choice)], "kind": "직접 선택"})
+        else:
+            pending.append(r)
+    for tier in ("promote", "same"):
+        next_pending = []
+        for r in pending:
+            g_int = int(r["grade"])
+            want_grade = str(g_int - 1) if tier == "promote" else r["grade"]
+            cands = [
+                c for c in by_name.get(r["name"], [])
+                if c["id"] not in used
+                and str(c["grade"] or "") == want_grade
+                and not (tier == "promote" and c["school_year"] == str(new_year))
+            ]
+            if len(cands) == 1:
+                used.add(cands[0]["id"])
+                plan["matches"].append({"row": r, "student": cands[0], "kind": "진급" if tier == "promote" else "유지"})
+            elif len(cands) > 1:
+                plan["ambiguous"].append({"row": r, "candidates": cands})
+            else:
+                next_pending.append(r)
+        pending = next_pending
+    plan["new"].extend(pending)
+    ambiguous_ids = {c["id"] for a in plan["ambiguous"] for c in a["candidates"]} - used
+    for st in active:
+        if st["id"] in used or st["id"] in ambiguous_ids or st["school_year"] == str(new_year):
+            continue
+        if str(st["grade"] or "") == str(max_grade):
+            plan["graduating"].append(st)
+        else:
+            plan["missing"].append(st)
+    return plan
+
+
+def archived_student_no(student_no: str, year: str) -> str:
+    base = f"{year}-{student_no}"
+    candidate = base
+    n = 2
+    while query_db("SELECT 1 FROM students WHERE student_no = ?", (candidate,), one=True):
+        candidate = f"{base}-{n}"
+        n += 1
+    return candidate
+
+
+def apply_promotion(rows: list[dict[str, Any]], new_year: int, overrides: dict[int, str] | None = None) -> dict[str, Any]:
+    plan = plan_promotion(rows, new_year, overrides=overrides)
+    prev_year = str(new_year - 1)
+    new_numbers = {m["row"]["student_no"] for m in plan["matches"]} | {r["student_no"] for r in plan["new"]}
+
+    # 1) 짝지어진 학생의 학번을 잠시 비켜 둡니다(학번 맞바꾸기 중 UNIQUE 충돌 방지)
+    for m in plan["matches"]:
+        execute_db("UPDATE students SET student_no = ? WHERE id = ?", (f"__tmp_{m['student']['id']}", m["student"]["id"]))
+    # 2) 졸업 처리: 학번 앞에 학년도를 붙여 보관(예: 2025-30105)
+    for st in plan["graduating"]:
+        execute_db(
+            "UPDATE students SET status = '졸업', student_no = ? WHERE id = ?",
+            (archived_student_no(st["student_no"], st["school_year"] or prev_year), st["id"]),
+        )
+    # 3) 새 학번을 이미 쓰고 있는 다른 학생은 학번을 보관용으로 바꿉니다
+    for no in new_numbers:
+        holder = query_db("SELECT id, student_no, school_year FROM students WHERE student_no = ?", (no,), one=True)
+        if holder:
+            execute_db(
+                "UPDATE students SET student_no = ? WHERE id = ?",
+                (archived_student_no(holder["student_no"], holder["school_year"] or prev_year), holder["id"]),
+            )
+    # 4) 진급/유지 학생 갱신
+    for m in plan["matches"]:
+        r = m["row"]
+        execute_db(
+            """
+            UPDATE students SET student_no = ?, grade = ?, class_no = ?, class_name = ?,
+                homeroom_teacher = ?, school_year = ?, status = '재학'
+            WHERE id = ?
+            """,
+            (r["student_no"], r["grade"], r["class_no"], f"{r['grade']}-{r['class_no']}", r["teacher"] or None,
+             str(new_year), m["student"]["id"]),
+        )
+    # 5) 신입/전입생 등록
+    for r in plan["new"]:
+        execute_db(
+            """
+            INSERT INTO students(student_no, name, grade, class_no, class_name, homeroom_teacher, school_year, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, '재학')
+            """,
+            (r["student_no"], r["name"], r["grade"], r["class_no"], f"{r['grade']}-{r['class_no']}", r["teacher"] or None,
+             str(new_year)),
+        )
+    return plan
 
 
 def get_grade_class_filters(student_rows) -> tuple[list[str], dict[str, list[str]]]:
@@ -3987,18 +4316,62 @@ def ensure_daily_auto_backup() -> str | None:
     return backup_name
 
 
-def anonymize_text_for_ai(text: str) -> str:
-    masked = text
+def anonymize_text_for_ai(
+    text: str,
+    target_names: list[str] | None = None,
+    other_names: list[str] | None = None,
+    teacher_names: list[str] | None = None,
+) -> str:
+    """AI로 보내기 전에 이름·연락처·번호를 가립니다. 이름은 DB에 등록된 실제 학생/교사 이름으로 찾습니다."""
+    masked = text or ""
+    masked = re.sub(r"\b\d{6}\s*-\s*[1-4]\d{6}\b", "[주민번호]", masked)
+    masked = re.sub(r"\d{2,3}[-.\s]?\d{3,4}[-.\s]?\d{4}", "[연락처]", masked)
+    masked = re.sub(r"[\w.+-]+@[\w-]+\.[\w.]+", "[이메일]", masked)
     masked = re.sub(r"\b\d{4,}\b", "[숫자정보]", masked)
-    masked = re.sub(r"\d{2,3}[-\s]?\d{3,4}[-\s]?\d{4}", "[연락처]", masked)
-    masked = re.sub(r"[가-힣]{2,4}(?=\s?(학생|군|양|님))", "[학생]", masked)
+    for names, label in ((target_names, "[학생]"), (other_names, "[다른학생]"), (teacher_names, "[교사]")):
+        for name in sorted({n for n in (names or []) if n and len(n) >= 2}, key=len, reverse=True):
+            masked = masked.replace(name, label)
+    # 등록되지 않은 이름이라도 '○○ 학생/군/양/어머니' 같은 호칭 앞은 가립니다.
+    masked = re.sub(r"[가-힣]{2,4}(?=\s?(학생|군|양|님|어머니|아버지|선생님|부모))", "[이름]", masked)
     return masked
 
 
+def name_variants(full_name: str) -> list[str]:
+    name = (full_name or "").strip()
+    variants = [name] if name else []
+    # 한국식 이름이면 성을 뺀 이름도 가립니다(예: 홍길동 → 길동)
+    if re.fullmatch(r"[가-힣]{3,4}", name):
+        variants.append(name[1:])
+    return variants
 
 
-def build_case_context_from_logs(student_label: str, log_rows: list[sqlite3.Row]) -> str:
-    lines = [f"[학생정보] {anonymize_text_for_ai(student_label)}", "[누적 상담일지]"]
+def collect_ai_mask_names(student_id: int, student_name: str) -> tuple[list[str], list[str], list[str]]:
+    targets = name_variants(student_name)
+    others = [
+        variant
+        for r in query_db("SELECT name FROM students WHERE id != ?", (student_id,))
+        if r["name"]
+        for variant in name_variants(r["name"])
+        if variant not in targets
+    ]
+    teachers = [
+        r["homeroom_teacher"]
+        for r in query_db("SELECT DISTINCT homeroom_teacher FROM students WHERE homeroom_teacher IS NOT NULL AND homeroom_teacher != ''")
+    ]
+    return targets, others, teachers
+
+
+def build_case_context_from_logs(
+    student_label: str,
+    log_rows: list[sqlite3.Row],
+    target_names: list[str] | None = None,
+    other_names: list[str] | None = None,
+    teacher_names: list[str] | None = None,
+) -> str:
+    def m(value: str | None) -> str:
+        return anonymize_text_for_ai(value or "", target_names, other_names, teacher_names)
+
+    lines = [f"[학생정보] {m(student_label)}", "[누적 상담일지]"]
     for idx, row in enumerate(log_rows, start=1):
         lines.append(
             '\n'.join(
@@ -4006,9 +4379,9 @@ def build_case_context_from_logs(student_label: str, log_rows: list[sqlite3.Row]
                     f"- 기록 {idx}",
                     f"  일자: {row['date']}",
                     f"  유형: {row['type']}",
-                    f"  요약: {anonymize_text_for_ai(row['summary'] or '')}",
-                    f"  상세: {anonymize_text_for_ai(row['detail'] or '')}",
-                    f"  조치/계획: {anonymize_text_for_ai(row['action_plan'] or '')}",
+                    f"  요약: {m(row['summary'])}",
+                    f"  상세: {m(row['detail'])}",
+                    f"  조치/계획: {m(row['action_plan'])}",
                     f"  다음상담일: {row['next_date'] or '-'}",
                 ]
             )
@@ -4511,6 +4884,13 @@ def execute_db(query: str, params: tuple[Any, ...] = ()) -> int:
     row_id = cur.lastrowid
     cur.close()
     return row_id
+
+
+def clean_display_filename(filename: str) -> str:
+    """한글 파일명은 살리고 경로 구분자·제어문자만 없앱니다(저장은 무작위 이름으로 따로 함)."""
+    name = (filename or "").replace("\\", "/").rsplit("/", 1)[-1]
+    name = re.sub(r"[\x00-\x1f\x7f<>:\"|?*]", "", name).strip().strip(".")
+    return name[:150] or "첨부파일"
 
 
 def allowed_file(filename: str) -> bool:

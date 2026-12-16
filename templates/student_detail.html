@@ -139,7 +139,7 @@
 
   generateBtn.addEventListener('click', async () => {
     generateBtn.disabled = true;
-    generateBtn.textContent = '생성 중...';
+    generateBtn.textContent = '생성 중…';
 
     try {
       const resp = await fetch('{{ url_for("ai_case_conceptualization", student_id=student.id) }}', {

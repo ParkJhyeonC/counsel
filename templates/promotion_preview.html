@@ -22,7 +22,7 @@
     <div><span class="muted">명렬표에 없음 · 그대로 둠</span><strong>{{ plan.missing | length }}</strong></div>
   </div>
 
-  <form method="post" action="{{ url_for('promotion_apply') }}" class="button-row" id="apply-form" onsubmit="return confirm('{{ new_year }}학년도 진급을 적용할까요?')">
+  <form method="post" action="{{ url_for('promotion_apply') }}" class="button-row" id="apply-form" data-busy onsubmit="return confirm('{{ new_year }}학년도 진급을 적용할까요?')">
     <input type="hidden" name="token" value="{{ token }}">
     <input type="hidden" name="new_year" value="{{ new_year }}">
     <button class="btn" type="submit">적용</button>

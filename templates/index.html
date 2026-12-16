@@ -8,7 +8,7 @@
     </div>
   </div>
   {% if students %}
-  <form method="post" action="{{ url_for('new_log') }}" class="grid-form quick-log-form" data-draft="new_log" data-quick="1" data-busy>
+  <form method="post" action="{{ url_for('new_log') }}" class="grid-form quick-log-form" data-draft="new_log" data-quick="1" data-busy data-validate>
     <input type="hidden" name="main_category" value="상담">
     <input type="hidden" name="sub_category" value="개인상담">
     <input type="hidden" name="media_type" value="면담">
@@ -25,7 +25,7 @@
       </select>
     </label>
     <label class="full">상담제목(한 줄 요약) <input name="summary" required maxlength="200" placeholder="예: 진로 고민, 부모님과 갈등" autocomplete="off"></label>
-    <label class="full">상담내용 <textarea name="detail" rows="3" placeholder="나중에 채워도 됩니다"></textarea></label>
+    <label class="full">상담내용 <textarea name="detail" rows="3" placeholder="나중에 채워도 됩니다" autocomplete="off"></textarea></label>
     <div class="button-row full">
       <button class="btn" type="submit">기록 저장</button>
       <span class="form-hint">Ctrl+Enter로 저장</span>
@@ -36,21 +36,59 @@
   {% endif %}
 </section>
 
-{% if overdue_schedules %}
-<section class="card todo-card" aria-labelledby="todo-title">
-  <h2 id="todo-title">기록이 남지 않은 지난 일정 {{ overdue_schedules | length }}건</h2>
-  <p class="muted">날짜가 지났는데 완료 처리되지 않은 일정입니다. 상담했다면 기록을 남기고, 아니면 일정 화면에서 정리하세요.</p>
-  <ul class="todo-list">
-    {% for row in overdue_schedules %}
+{% macro todo_item(row, show_write=True) %}
     <li>
       <span class="todo-date">{{ row.schedule_date }} {{ row.schedule_time or '' }}</span>
       <span>{{ row.student_name or '학생 미지정' }} · {{ row.title }}</span>
-      <a class="btn btn-secondary btn-sm" href="{{ url_for('new_log', schedule_id=row.id) }}">기록 쓰기</a>
+      {% if show_write %}<a class="btn btn-secondary btn-sm" href="{{ url_for('new_log', schedule_id=row.id) }}">기록 쓰기</a>{% endif %}
     </li>
-    {% endfor %}
-  </ul>
+{% endmacro %}
+<section class="card todo-card" aria-labelledby="todo-title">
+  <div class="page-intro">
+    <h2 id="todo-title">할 일</h2>
+    <a class="btn btn-secondary btn-sm" href="{{ url_for('schedule') }}">일정 전체 보기</a>
+  </div>
+  {% if overdue_schedules %}
+  <div class="todo-group overdue">
+    <h3>기록이 남지 않은 지난 일정 {{ overdue_schedules | length }}건</h3>
+    <ul class="todo-list">{% for row in overdue_schedules %}{{ todo_item(row) }}{% endfor %}</ul>
+  </div>
+  {% endif %}
+  <div class="todo-group">
+    <h3>오늘</h3>
+    {% if today_schedules %}
+    <ul class="todo-list">{% for row in today_schedules %}{{ todo_item(row) }}{% endfor %}</ul>
+    {% else %}<p class="todo-empty">오늘 잡힌 상담이 없습니다. 위 빠른 기록으로 바로 남길 수 있습니다.</p>{% endif %}
+  </div>
+  <div class="todo-group">
+    <h3>앞으로 7일</h3>
+    {% if week_schedules %}
+    <ul class="todo-list">{% for row in week_schedules %}{{ todo_item(row, False) }}{% endfor %}</ul>
+    {% else %}<p class="todo-empty">예정된 상담이 없습니다. <a href="{{ url_for('schedule') }}">일정 화면</a>에서 잡을 수 있습니다.</p>{% endif %}
+  </div>
 </section>
-{% endif %}
+
+
+
+
+<section class="card">
+    <div class="page-intro"><h2>최근 상담일지</h2><a class="btn btn-secondary" href="{{ url_for('logs_list') }}">더보기</a></div>
+    <table>
+      <thead><tr><th>상담일</th><th>학생</th><th>유형</th><th>제목</th></tr></thead>
+      <tbody>
+        {% for row in latest_logs %}
+        <tr>
+          <td>{{ row.date }}</td>
+          <td>{{ row.student_name }}</td>
+          <td>{{ row.type }}</td>
+          <td><a href="{{ url_for('edit_log', log_id=row.id) }}">{{ row.summary }}</a></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="4">아직 상담일지가 없습니다. 맨 위 빠른 기록에서 첫 기록을 남겨 보세요.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
 
 <section class="kpi-grid">
   <article class="card kpi-card">
@@ -80,47 +118,6 @@
 
 
 
-<section class="dashboard-grid">
-  <section class="card">
-    <h2>예정된 상담 일정</h2>
-    <table>
-      <thead><tr><th>날짜</th><th>시간</th><th>학생</th><th>제목</th></tr></thead>
-      <tbody>
-        {% for row in upcoming_schedules %}
-        <tr>
-          <td>{{ row.schedule_date }}</td>
-          <td>{{ row.schedule_time or '-' }}</td>
-          <td>{{ row.student_name or '미지정' }}</td>
-          <td>{{ row.title }}</td>
-        </tr>
-        {% else %}
-        <tr><td colspan="4">예정된 상담 일정이 없습니다.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </section>
-
-  <section class="card">
-    <div class="page-intro"><h2>최근 상담일지</h2><a class="btn btn-secondary" href="{{ url_for('logs_list') }}">더보기</a></div>
-    <table>
-      <thead><tr><th>상담일</th><th>학생</th><th>유형</th><th>제목</th></tr></thead>
-      <tbody>
-        {% for row in latest_logs %}
-        <tr>
-          <td>{{ row.date }}</td>
-          <td>{{ row.student_name }}</td>
-          <td>{{ row.type }}</td>
-          <td><a href="{{ url_for('edit_log', log_id=row.id) }}">{{ row.summary }}</a></td>
-        </tr>
-        {% else %}
-        <tr><td colspan="4">아직 상담일지가 없습니다.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </section>
-</section>
-
-
 <section class="card">
   <div class="page-intro">
     <h2>미인정결석 현황</h2>
@@ -139,7 +136,7 @@
   <form method="post" action="{{ url_for('create_backup') }}">
     <button class="btn" type="submit">지금 백업 생성</button>
   </form>
-  <form method="post" action="{{ url_for('restore_backup') }}" enctype="multipart/form-data" style="margin-top:.6rem;">
+  <form method="post" action="{{ url_for('restore_backup') }}" enctype="multipart/form-data" style="margin-top:.6rem;" data-busy>
     <label class="full">백업 불러오기 (.zip / .zip.enc)
       <input type="file" name="backup_file" accept=".zip,.enc,.zip.enc" required>
     </label>

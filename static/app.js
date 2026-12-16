@@ -158,7 +158,7 @@
       });
       form.addEventListener('submit', function (e) {
         if (form.dataset.submitting === '1') { e.preventDefault(); return; }
-        if (!form.checkValidity()) return;
+        if (e.defaultPrevented || !form.checkValidity()) return;
         form.dataset.submitting = '1';
         var btn = form.querySelector('button[type=submit]:not([formaction]), button:not([type])');
         if (btn) {
@@ -189,7 +189,82 @@
     });
   }
 
+  /* ---------- 칸 옆 오류 표시 (form[data-validate]) ----------
+     빠진 칸 아래에 문장을 달고, 폼 위 요약에서 그 칸으로 이동할 수 있게 한다. */
+  function fieldLabel(el) {
+    var label = el.closest('label') || (el.id && document.querySelector('label[for="' + el.id + '"]'));
+    if (!label) return el.name;
+    var text = '';
+    label.childNodes.forEach(function (n) { if (n.nodeType === 3) text += n.textContent; });
+    return (text.trim() || label.textContent.trim()).split('\n')[0].replace(/\(.*?\)/g, '').trim();
+  }
+  function eulReul(word) {
+    var c = word.charCodeAt(word.length - 1) - 0xac00;
+    return (c >= 0 && c <= 11171 && c % 28 !== 0) ? word + '을' : word + '를';
+  }
+  function clearError(el) {
+    el.removeAttribute('aria-invalid');
+    var msg = document.getElementById(el.id + '-error');
+    if (msg) msg.remove();
+    var described = (el.getAttribute('aria-describedby') || '').split(' ').filter(function (x) { return x && x !== el.id + '-error'; });
+    if (described.length) el.setAttribute('aria-describedby', described.join(' ')); else el.removeAttribute('aria-describedby');
+  }
+  function initValidation() {
+    document.querySelectorAll('form[data-validate]').forEach(function (form, n) {
+      form.setAttribute('novalidate', '');
+      form.addEventListener('submit', function (e) {
+        var old = form.parentNode.querySelector('.error-summary[data-for="' + n + '"]');
+        if (old) old.remove();
+        var bad = [];
+        form.querySelectorAll('input, select, textarea').forEach(function (el, i) {
+          if (!el.willValidate) return;
+          if (!el.id) el.id = 'f' + n + '-' + (el.name || i);
+          clearError(el);
+          if (el.checkValidity()) return;
+          var name = fieldLabel(el);
+          var text = el.validity.valueMissing ? eulReul(name) + ' 입력해 주세요.' : name + ' 값을 확인해 주세요.';
+          if (el.validity.valueMissing && el.tagName === 'SELECT') text = eulReul(name) + ' 골라 주세요.';
+          el.setAttribute('aria-invalid', 'true');
+          var p = document.createElement('p');
+          p.className = 'field-error';
+          p.id = el.id + '-error';
+          p.textContent = text;
+          (el.closest('label') || el).insertAdjacentElement(el.closest('label') ? 'beforeend' : 'afterend', p);
+          el.setAttribute('aria-describedby', ((el.getAttribute('aria-describedby') || '') + ' ' + p.id).trim());
+          bad.push({ el: el, text: text });
+        });
+        if (!bad.length) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        var box = document.createElement('div');
+        box.className = 'error-summary';
+        box.setAttribute('role', 'alert');
+        box.setAttribute('tabindex', '-1');
+        box.dataset.for = String(n);
+        box.innerHTML = '<strong>저장하지 못했습니다. ' + bad.length + '곳을 확인해 주세요.</strong><ul></ul>';
+        bad.forEach(function (b) {
+          var li = document.createElement('li');
+          var a = document.createElement('a');
+          a.href = '#' + b.el.id;
+          a.textContent = b.text;
+          a.addEventListener('click', function (ev) { ev.preventDefault(); b.el.focus(); });
+          li.appendChild(a);
+          box.querySelector('ul').appendChild(li);
+        });
+        form.parentNode.insertBefore(box, form);
+        box.focus();
+      }, true);
+      form.addEventListener('input', function (e) {
+        if (e.target.getAttribute('aria-invalid') === 'true' && e.target.checkValidity()) clearError(e.target);
+      });
+      form.addEventListener('change', function (e) {
+        if (e.target.getAttribute && e.target.getAttribute('aria-invalid') === 'true' && e.target.checkValidity()) clearError(e.target);
+      });
+    });
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
+    initValidation();
     initFlashes();
     initStudentSearch();
     initDrafts();

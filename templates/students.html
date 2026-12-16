@@ -46,7 +46,7 @@
 <details class="card fold-card" id="register"{% if not students and not q and status_f == 'active' %} open{% endif %}>
   <summary><h2>학생 등록</h2> <span class="muted">한 명씩 입력하거나 명렬표 엑셀로 한 번에</span></summary>
   <h3>한 명씩 등록</h3>
-  <form method="post" class="grid-form">
+  <form method="post" class="grid-form" data-validate data-busy>
     <input type="hidden" name="form_action" value="manual">
     <label>학번 <input name="student_no" required></label>
     <label>이름 <input name="name" required></label>

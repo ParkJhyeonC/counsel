@@ -8,7 +8,7 @@
     </div>
     <a class="btn btn-secondary" href="{{ url_for('student_detail', student_id=log.student_id) }}">학생 상세로 돌아가기</a>
   </div>
-  <form method="post" class="grid-form" id="edit-log-form" data-busy data-guard>
+  <form method="post" class="grid-form" id="edit-log-form" data-busy data-guard data-validate>
     <label>학년
       <select id="grade-filter">
         <option value="">전체</option>
@@ -39,9 +39,9 @@
     <label>상담구분
       <select name="type" id="type-select" required></select>
     </label>
-    <label class="full">상담제목 <input name="summary" value="{{ log.summary }}" required></label>
-    <label class="full">상담내용 <textarea name="detail" rows="5">{{ log.detail }}</textarea></label>
-    <label class="full">조치사항/추후계획 <textarea name="action_plan" rows="4">{{ log.action_plan }}</textarea></label>
+    <label class="full">상담제목 <input name="summary" value="{{ log.summary }}" required autocomplete="off"></label>
+    <label class="full">상담내용 <textarea name="detail" autocomplete="off" rows="5">{{ log.detail }}</textarea></label>
+    <label class="full">조치사항/추후계획 <textarea name="action_plan" autocomplete="off" rows="4">{{ log.action_plan }}</textarea></label>
     <label>대분류
       <select name="main_category" id="main-category-select" required>
         <option value="상담" {% if (log.main_category or '상담') == '상담' %}selected{% endif %}>상담</option>

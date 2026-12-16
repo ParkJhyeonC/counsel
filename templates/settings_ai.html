@@ -62,8 +62,8 @@
 
   validateBtn.addEventListener('click', async () => {
     validateBtn.disabled = true;
-    validateBtn.textContent = '확인 중...';
-    statusEl.textContent = '확인 중...';
+    validateBtn.textContent = '확인 중…';
+    statusEl.textContent = '확인 중…';
 
     try {
       const resp = await fetch('{{ url_for("ai_settings_validate") }}', {

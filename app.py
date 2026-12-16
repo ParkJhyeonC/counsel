@@ -474,6 +474,20 @@ def create_app() -> Flask:
             """,
             (datetime.now().date().isoformat(),),
         )
+        week_end = (datetime.now().date() + timedelta(days=7)).isoformat()
+        today_text = datetime.now().date().isoformat()
+        today_schedules = [row for row in upcoming_schedules if row["schedule_date"] == today_text]
+        week_schedules = query_db(
+            """
+            SELECT c.id, c.schedule_date, c.schedule_time, c.title, s.name AS student_name, c.student_id
+            FROM counsel_schedules c
+            LEFT JOIN students s ON s.id = c.student_id
+            WHERE c.status = 'planned' AND c.schedule_date > ? AND c.schedule_date <= ?
+            ORDER BY c.schedule_date ASC, c.schedule_time ASC, c.id ASC
+            LIMIT 10
+            """,
+            (today_text, week_end),
+        )
         backup_files = list_backup_files()
 
         mini_today = datetime.now().date()
@@ -523,6 +537,8 @@ def create_app() -> Flask:
             backup_files=backup_files,
             upcoming_count=upcoming_count,
             overdue_schedules=overdue_schedules,
+            today_schedules=today_schedules,
+            week_schedules=week_schedules,
             counsel_types=get_counsel_types(),
             today_iso=mini_today.isoformat(),
             mini_calendar_weeks=mini_weeks,

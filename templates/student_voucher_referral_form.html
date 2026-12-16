@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
 <section class="card">
-  <h2>정신건강 심리상담 바우처사업 의뢰서 작성</h2>
+  <h1 class="page-title">정신건강 심리상담 바우처사업 의뢰서 작성</h1>
   <p>{{ student.name }} ({{ student.student_no }}) / {{ student.grade or '-' }}학년 {{ student.class_no or student.class_name or '-' }}반</p>
   {% if referral and referral.updated_at %}
   <p class="muted">마지막 저장: {{ referral.updated_at }}</p>

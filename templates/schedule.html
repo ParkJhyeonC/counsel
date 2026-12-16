@@ -2,7 +2,7 @@
 {% block content %}
 <section class="card">
   <div class="calendar-header">
-    <h2>월간 상담 달력</h2>
+    <h1 class="page-title">월간 상담 달력</h1>
     <div class="calendar-nav">
       <a class="btn" href="{{ url_for('schedule', month=prev_month, date=prev_month ~ '-01') }}">◀ 이전달</a>
       <strong>{{ month_title }}</strong>

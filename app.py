@@ -286,6 +286,15 @@ def clear_login_failures(scope: str) -> None:
 CSRF_FORM_RE = re.compile(r"(<form\b[^>]*\bmethod\s*=\s*[\"']?post[\"']?[^>]*>)", re.IGNORECASE)
 
 
+FLASH_ERROR_WORDS = ("실패", "올바르지", "오류", "필수", "만료", "일치하지", "찾을 수 없", "선택해 주세요", "비워둘 수 없", "덮어쓰지 않은", "다시 시도", "할 수 없", "건너뛰")
+
+
+def flash_is_error(category: str, message: str) -> bool:
+    if category in {"error", "danger", "warning"}:
+        return True
+    return any(word in (message or "") for word in FLASH_ERROR_WORDS)
+
+
 def get_csrf_token() -> str:
     token = session.get("_csrf_token")
     if not token:
@@ -318,6 +327,7 @@ def create_app() -> Flask:
     app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
     app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
     app.jinja_env.globals["csrf_token"] = get_csrf_token
+    app.jinja_env.filters["flash_is_error"] = flash_is_error
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     init_db()
@@ -447,6 +457,23 @@ def create_app() -> Flask:
             """,
             (datetime.now().date().isoformat(),),
         )
+        upcoming_count = query_db(
+            "SELECT COUNT(*) AS cnt FROM counsel_schedules WHERE status = 'planned' AND schedule_date >= ?",
+            (datetime.now().date().isoformat(),),
+            one=True,
+        )["cnt"]
+        # 날짜가 지났는데 완료 처리되지 않은 일정: 기록을 쓰거나 정리해야 할 일
+        overdue_schedules = query_db(
+            """
+            SELECT c.id, c.schedule_date, c.schedule_time, c.title, s.name AS student_name, c.student_id
+            FROM counsel_schedules c
+            LEFT JOIN students s ON s.id = c.student_id
+            WHERE c.status = 'planned' AND c.schedule_date < ?
+            ORDER BY c.schedule_date DESC, c.id DESC
+            LIMIT 8
+            """,
+            (datetime.now().date().isoformat(),),
+        )
         backup_files = list_backup_files()
 
         mini_today = datetime.now().date()
@@ -494,7 +521,10 @@ def create_app() -> Flask:
             latest_logs=latest_logs,
             upcoming_schedules=upcoming_schedules,
             backup_files=backup_files,
-            upcoming_count=len(upcoming_schedules),
+            upcoming_count=upcoming_count,
+            overdue_schedules=overdue_schedules,
+            counsel_types=get_counsel_types(),
+            today_iso=mini_today.isoformat(),
             mini_calendar_weeks=mini_weeks,
             mini_month_title=f"{mini_year}년 {mini_month}월",
             mini_month_key=f"{mini_year:04d}-{mini_month:02d}",
@@ -2570,6 +2600,8 @@ def create_app() -> Flask:
         return render_template(
             "new_log.html",
             students=student_rows,
+            requested_student_id=int(requested_student) if requested_student.isdigit() else None,
+            today_iso=datetime.now().date().isoformat(),
             prefill_schedule=prefill_schedule,
             grades=grades,
             grade_class_map=grade_class_map,

@@ -1,10 +1,14 @@
 {% extends "base.html" %}
 {% block content %}
 <section class="card">
-  <h2>{{ student.name }} ({{ student.student_no }}) 상담 이력</h2>
-  <p>학년/반: {{ student.grade or '-' }}학년 {{ student.class_no or student.class_name or '-' }}반 | 담임: {{ student.homeroom_teacher or '-' }} | 연락처: {{ student.phone }} | 보호자: {{ student.guardian_phone }}</p>
-  <p>비고: {{ student.note }}</p>
+  <h1 class="page-title">{{ student.name }} ({{ student.student_no }}) 상담 이력</h1>
+  <p>학년/반: {{ student.grade or '-' }}학년 {{ student.class_no or student.class_name or '-' }}반 | 담임: {{ student.homeroom_teacher or '-' }} | 연락처: {{ student.phone or '-' }} | 보호자: {{ student.guardian_phone or '-' }}{% if student.school_year %} | {{ student.school_year }}학년도{% endif %}</p>
+  {% if student.note %}<p>비고: {{ student.note }}</p>{% endif %}
 
+  <div class="button-row" style="margin-bottom:.8rem;">
+    <a class="btn" href="{{ url_for('new_log', student_id=student.id) }}">이 학생 상담일지 쓰기</a>
+    {% if student.status != '재학' %}<span class="badge">{{ student.status }}</span>{% endif %}
+  </div>
   <form method="get" action="{{ url_for('student_print', student_id=student.id) }}" class="search-form">
     <label>시작일 <input type="date" name="date_from"></label>
     <label>종료일 <input type="date" name="date_to"></label>
@@ -13,6 +17,34 @@
     <a class="btn btn-secondary" href="{{ url_for('student_voucher_referral', student_id=student.id) }}">바우처사업 의뢰서 작성</a>
   </form>
 </section>
+
+<h2 class="section-heading">상담 기록 {{ logs | length }}건</h2>
+{% for item in logs %}
+<section class="card log-card">
+  <h3 class="log-title"><span class="log-date">{{ item.log.date }}</span> {{ item.log.summary }} <span class="badge">{{ item.log.type }}</span></h3>
+  {% if item.log.detail %}<p class="log-body">{{ item.log.detail }}</p>{% endif %}
+  {% if item.log.action_plan %}<p><strong>조치/계획:</strong> {{ item.log.action_plan }}</p>{% endif %}
+  <p><strong>대/중분류:</strong> {{ item.log.main_category or '상담' }} / {{ item.log.sub_category or '개인상담' }} | <strong>매체:</strong> {{ item.log.media_type or '면담' }}</p>
+  <p><strong>상담시간(교시):</strong> {{ item.log.counsel_period or '-' }} | <strong>소요시간:</strong> {{ item.log.duration_minutes or '-' }}분</p>
+  {% if item.log.next_date %}<p><strong>다음 상담일:</strong> {{ item.log.next_date }}</p>{% endif %}
+  <div class="button-row">
+    <a class="btn btn-secondary btn-sm" href="{{ url_for('edit_log', log_id=item.log.id) }}">수정</a>
+    <a class="btn btn-secondary btn-sm" href="{{ url_for('log_confirmation', log_id=item.log.id) }}" target="_blank">상담 확인증 출력</a>
+    <form method="post" action="{{ url_for('delete_log', log_id=item.log.id) }}" onsubmit="return confirm('이 상담일지를 삭제할까요?');">
+      <button class="btn btn-danger btn-sm" type="submit">삭제</button>
+    </form>
+  </div>
+  {% if item.files %}
+  <p><strong>첨부:</strong>
+    {% for f in item.files %}
+      <a href="{{ url_for('uploaded_file', filename=f.file_path) }}">{{ f.original_name }}</a>{% if not loop.last %}, {% endif %}
+    {% endfor %}
+  </p>
+  {% endif %}
+</section>
+{% else %}
+<section class="card"><p>아직 상담 기록이 없습니다. 위의 <b>이 학생 상담일지 쓰기</b>로 첫 기록을 남겨 보세요.</p></section>
+{% endfor %}
 
 <section class="card ai-concept-card">
   <div class="page-intro">
@@ -57,8 +89,8 @@
 </section>
 
 
-<section class="card">
-  <h2>학생 기본정보 수정</h2>
+<details class="card fold-card" id="edit-student">
+  <summary><h2>학생 기본정보 수정</h2> <span class="muted">학번·이름·학년·반·상태·연락처</span></summary>
   <form method="post" action="{{ url_for('update_student', student_id=student.id) }}" class="grid-form">
     <label>학번
       <input name="student_no" value="{{ student.student_no }}" required>
@@ -91,35 +123,7 @@
     </label>
     <button class="btn" type="submit">기본정보 저장</button>
   </form>
-</section>
-
-{% for item in logs %}
-<section class="card log-card">
-  <h3>{{ item.log.date }} - {{ item.log.type }}</h3>
-  <p><strong>제목:</strong> {{ item.log.summary }}</p>
-  <p><strong>상세:</strong> {{ item.log.detail }}</p>
-  <p><strong>조치/계획:</strong> {{ item.log.action_plan }}</p>
-  <p><strong>대/중분류:</strong> {{ item.log.main_category or '상담' }} / {{ item.log.sub_category or '개인상담' }} | <strong>매체:</strong> {{ item.log.media_type or '면담' }}</p>
-  <p><strong>상담시간(교시):</strong> {{ item.log.counsel_period or '-' }} | <strong>소요시간:</strong> {{ item.log.duration_minutes or '-' }}분</p>
-  <p><strong>다음 상담일:</strong> {{ item.log.next_date }}</p>
-  <div class="button-row">
-    <a class="btn" href="{{ url_for('edit_log', log_id=item.log.id) }}">수정</a>
-    <a class="btn btn-secondary" href="{{ url_for('log_confirmation', log_id=item.log.id) }}" target="_blank">상담 확인증 출력</a>
-    <form method="post" action="{{ url_for('delete_log', log_id=item.log.id) }}" onsubmit="return confirm('이 상담일지를 삭제할까요?');">
-      <button class="btn btn-danger" type="submit">삭제</button>
-    </form>
-  </div>
-  {% if item.files %}
-  <p><strong>첨부:</strong>
-    {% for f in item.files %}
-      <a href="{{ url_for('uploaded_file', filename=f.file_path) }}">{{ f.original_name }}</a>{% if not loop.last %}, {% endif %}
-    {% endfor %}
-  </p>
-  {% endif %}
-</section>
-{% else %}
-<section class="card"><p>상담 이력이 없습니다.</p></section>
-{% endfor %}
+</details>
 
 <script>
   const generateBtn = document.getElementById('generate-ai-case');

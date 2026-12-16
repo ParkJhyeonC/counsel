@@ -1,5 +1,57 @@
 {% extends "base.html" %}
 {% block content %}
+<section class="card quick-log-card" aria-labelledby="quick-log-title">
+  <div class="page-intro">
+    <div>
+      <h1 class="page-title" id="quick-log-title">빠른 상담 기록</h1>
+      <p class="muted">학생과 한 줄 요약만 적으면 저장됩니다. 분류·첨부·다음 상담일은 <a href="{{ url_for('new_log') }}">자세히 쓰기</a>에서.</p>
+    </div>
+  </div>
+  {% if students %}
+  <form method="post" action="{{ url_for('new_log') }}" class="grid-form quick-log-form" data-draft="new_log" data-quick="1" data-busy>
+    <input type="hidden" name="main_category" value="상담">
+    <input type="hidden" name="sub_category" value="개인상담">
+    <input type="hidden" name="media_type" value="면담">
+    <label class="full" for="quick-student">학생
+      <select name="student_id" id="quick-student" required data-student-search>
+        <option value="">선택하세요</option>
+        {% for s in students %}<option value="{{ s.id }}">{{ s.class_name or '-' }} {{ s.name }} ({{ s.student_no }})</option>{% endfor %}
+      </select>
+    </label>
+    <label>상담일 <input type="date" name="date" value="{{ today_iso }}" required></label>
+    <label>상담구분
+      <select name="type" required>
+        {% for t in counsel_types %}<option value="{{ t.name }}">{{ t.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="full">상담제목(한 줄 요약) <input name="summary" required maxlength="200" placeholder="예: 진로 고민, 부모님과 갈등" autocomplete="off"></label>
+    <label class="full">상담내용 <textarea name="detail" rows="3" placeholder="나중에 채워도 됩니다"></textarea></label>
+    <div class="button-row full">
+      <button class="btn" type="submit">기록 저장</button>
+      <span class="form-hint">Ctrl+Enter로 저장</span>
+    </div>
+  </form>
+  {% else %}
+  <p>아직 등록된 학생이 없습니다. <a href="{{ url_for('students') }}">학생관리</a>에서 명렬표 엑셀을 올리면 한 번에 등록됩니다.</p>
+  {% endif %}
+</section>
+
+{% if overdue_schedules %}
+<section class="card todo-card" aria-labelledby="todo-title">
+  <h2 id="todo-title">기록이 남지 않은 지난 일정 {{ overdue_schedules | length }}건</h2>
+  <p class="muted">날짜가 지났는데 완료 처리되지 않은 일정입니다. 상담했다면 기록을 남기고, 아니면 일정 화면에서 정리하세요.</p>
+  <ul class="todo-list">
+    {% for row in overdue_schedules %}
+    <li>
+      <span class="todo-date">{{ row.schedule_date }} {{ row.schedule_time or '' }}</span>
+      <span>{{ row.student_name or '학생 미지정' }} · {{ row.title }}</span>
+      <a class="btn btn-secondary btn-sm" href="{{ url_for('new_log', schedule_id=row.id) }}">기록 쓰기</a>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
 <section class="kpi-grid">
   <article class="card kpi-card">
     <p class="kpi-label">등록 학생</p>
@@ -58,7 +110,7 @@
           <td>{{ row.date }}</td>
           <td>{{ row.student_name }}</td>
           <td>{{ row.type }}</td>
-          <td>{{ row.summary }}</td>
+          <td><a href="{{ url_for('edit_log', log_id=row.id) }}">{{ row.summary }}</a></td>
         </tr>
         {% else %}
         <tr><td colspan="4">아직 상담일지가 없습니다.</td></tr>

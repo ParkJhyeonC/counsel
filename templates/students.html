@@ -2,45 +2,12 @@
 {% block content %}
 <section class="card">
   <div class="page-intro">
-    <div>
-      <h2>학생 등록</h2>
-      <p class="muted">수기 입력 또는 명렬표 엑셀 업로드 중 편한 방식을 선택하세요.</p>
+    <h1 class="page-title">학생 관리</h1>
+    <div class="button-row">
+      <a class="btn btn-secondary" href="#register" onclick="document.getElementById('register').open = true">학생 등록</a>
+      <a class="btn btn-secondary" href="#promotion" onclick="document.getElementById('promotion').open = true">새 학년도 진급</a>
     </div>
-    <a class="btn btn-secondary" href="{{ url_for('new_log') }}">상담일지 작성으로 이동</a>
   </div>
-  <form method="post" class="grid-form">
-    <input type="hidden" name="form_action" value="manual">
-    <label>학번 <input name="student_no" required></label>
-    <label>이름 <input name="name" required></label>
-    <label>학년 <input name="grade" placeholder="예: 1"></label>
-    <label>반 <input name="class_no" placeholder="예: 4"></label>
-    <label>반명(자동생성 가능) <input name="class_name" placeholder="예: 1-4"></label>
-    <label>담임선생님 <input name="homeroom_teacher"></label>
-    <label>연락처 <input name="phone"></label>
-    <label>보호자 연락처 <input name="guardian_phone"></label>
-    <label class="full">비고 <textarea name="note" rows="2"></textarea></label>
-    <button class="btn" type="submit">학생 저장</button>
-  </form>
-</section>
-
-<section class="card">
-  <h2>명렬표 엑셀 일괄 등록</h2>
-  <p class="muted">엑셀 파일의 모든 시트(아래 탭)를 순회하여 학생을 등록/갱신합니다. 시트명(예: 1-4)에서 학년/반을 읽고, 상단의 "담임: OOO" 정보도 함께 저장합니다.</p>
-  <div class="button-row" style="margin-bottom:.45rem;">
-    <a class="btn btn-secondary" href="{{ url_for('students_import_template') }}">예시 엑셀 다운로드</a>
-  </div>
-  <form method="post" enctype="multipart/form-data" class="grid-form">
-    <input type="hidden" name="form_action" value="import_excel">
-    <label class="full">엑셀 파일 (.xlsx)
-      <input type="file" name="student_excel" accept=".xlsx" required>
-    </label>
-    <button class="btn" type="submit">엑셀 일괄등록 실행</button>
-    <p class="form-hint full">※ 파일의 모든 시트를 자동으로 읽어 반영합니다.</p>
-  </form>
-</section>
-
-<section class="card">
-  <h2>학생 조회</h2>
   {% if stale_count and status_f != 'stale' %}
   <p class="notice-banner">지난 학년도에 머물러 있는 재학생이 {{ stale_count }}명 있습니다. 새 학년도 진급을 했다면 <a href="{{ url_for('students', status='stale') }}">확인해 주세요</a>.</p>
   {% endif %}
@@ -67,14 +34,47 @@
         <td>{{ s.grade or '-' }}</td>
         <td>{{ s.class_no or s.class_name or '-' }}</td>
         <td>{{ s.homeroom_teacher or '-' }}</td>
-        <td><a href="{{ url_for('student_detail', student_id=s.id) }}">이력 보기</a></td>
+        <td><a href="{{ url_for('student_detail', student_id=s.id) }}">이력 보기</a> · <a href="{{ url_for('new_log', student_id=s.id) }}">기록 쓰기</a></td>
       </tr>
       {% else %}
-      <tr><td colspan="6">{% if q or status_f != 'active' %}조건에 맞는 학생이 없습니다.{% else %}등록된 학생이 없습니다. 위에서 명렬표 엑셀을 올려 한 번에 등록할 수 있습니다.{% endif %}</td></tr>
+      <tr><td colspan="6">{% if q or status_f != 'active' %}조건에 맞는 학생이 없습니다.{% else %}등록된 학생이 없습니다. 아래 학생 등록에서 명렬표 엑셀을 올리면 한 번에 등록됩니다.{% endif %}</td></tr>
       {% endfor %}
     </tbody>
   </table>
 </section>
+
+<details class="card fold-card" id="register"{% if not students and not q and status_f == 'active' %} open{% endif %}>
+  <summary><h2>학생 등록</h2> <span class="muted">한 명씩 입력하거나 명렬표 엑셀로 한 번에</span></summary>
+  <h3>한 명씩 등록</h3>
+  <form method="post" class="grid-form">
+    <input type="hidden" name="form_action" value="manual">
+    <label>학번 <input name="student_no" required></label>
+    <label>이름 <input name="name" required></label>
+    <label>학년 <input name="grade" placeholder="예: 1"></label>
+    <label>반 <input name="class_no" placeholder="예: 4"></label>
+    <label>반명(자동생성 가능) <input name="class_name" placeholder="예: 1-4"></label>
+    <label>담임선생님 <input name="homeroom_teacher"></label>
+    <label>연락처 <input name="phone"></label>
+    <label>보호자 연락처 <input name="guardian_phone"></label>
+    <label class="full">비고 <textarea name="note" rows="2"></textarea></label>
+    <button class="btn" type="submit">학생 저장</button>
+  </form>
+
+  <h3>명렬표 엑셀 일괄 등록</h3>
+  <p class="muted">엑셀 파일의 모든 시트(아래 탭)를 읽어 학생을 등록/갱신합니다. 시트명(예: 1-4)에서 학년/반을 읽고, 상단의 "담임: OOO" 정보도 함께 저장합니다. 학번이 같아도 이름이 다르면 덮어쓰지 않습니다. 새 학년도 명렬표는 아래 <b>새 학년도 진급</b>을 이용하세요.</p>
+  <div class="button-row" style="margin-bottom:.45rem;">
+    <a class="btn btn-secondary" href="{{ url_for('students_import_template') }}">예시 엑셀 다운로드</a>
+  </div>
+  <form method="post" enctype="multipart/form-data" class="grid-form">
+    <input type="hidden" name="form_action" value="import_excel">
+    <label class="full">엑셀 파일 (.xlsx)
+      <input type="file" name="student_excel" accept=".xlsx" required>
+    </label>
+    <button class="btn" type="submit">엑셀 일괄등록 실행</button>
+    <p class="form-hint full">※ 파일의 모든 시트를 자동으로 읽어 반영합니다.</p>
+  </form>
+</details>
+
 
 <details class="card fold-card" id="promotion">
   <summary><h2>새 학년도 진급</h2> <span class="muted">3월에 한 번 · 새 명렬표로 학년·반·학번을 일괄 변경</span></summary>

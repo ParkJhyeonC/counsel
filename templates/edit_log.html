@@ -3,12 +3,12 @@
 <section class="card">
   <div class="page-intro">
     <div>
-      <h2>상담일지 수정</h2>
+      <h1 class="page-title">상담일지 수정</h1>
       <p class="muted">기존 상담기록을 수정하고 저장할 수 있습니다.</p>
     </div>
     <a class="btn btn-secondary" href="{{ url_for('student_detail', student_id=log.student_id) }}">학생 상세로 돌아가기</a>
   </div>
-  <form method="post" class="grid-form" id="edit-log-form">
+  <form method="post" class="grid-form" id="edit-log-form" data-busy data-guard>
     <label>학년
       <select id="grade-filter">
         <option value="">전체</option>
@@ -25,7 +25,7 @@
 
     <p class="form-hint full" id="edit-student-filter-hint"></p>
     <label class="full">학생
-      <select name="student_id" id="student-select" required>
+      <select name="student_id" id="student-select" required data-student-search>
         <option value="">선택하세요</option>
         {% for s in students %}
         <option value="{{ s.id }}" data-grade="{{ s.grade or '' }}" data-class="{{ s.class_no or '' }}" {% if log.student_id == s.id %}selected{% endif %}>
@@ -110,10 +110,12 @@
       if (idx === 0) return;
       const matchesGrade = !grade || opt.dataset.grade === grade;
       const matchesClass = !klass || opt.dataset.class === klass;
+      opt.dataset.filteredOut = (matchesGrade && matchesClass) ? '' : '1';
       opt.hidden = !(matchesGrade && matchesClass);
       if (!opt.hidden) visibleCount += 1;
     });
     if (studentSelect.selectedOptions[0]?.hidden) studentSelect.value = '';
+    studentSelect.dispatchEvent(new Event('student-filter-changed'));
     eh.textContent = `현재 조건에서 선택 가능한 학생: ${visibleCount}명`;
   }
 

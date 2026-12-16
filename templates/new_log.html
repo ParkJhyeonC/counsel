@@ -3,15 +3,15 @@
 <section class="card">
   <div class="page-intro">
     <div>
-      <h2>상담일지 작성</h2>
-      <p class="muted">학년/반을 먼저 고르면 학생 선택이 쉬워집니다.</p>
+      <h1 class="page-title">상담일지 작성</h1>
+      <p class="muted">학생 이름이나 초성으로 바로 찾거나, 학년/반을 먼저 골라 좁힐 수 있습니다.</p>
     </div>
     <a class="btn btn-secondary" href="{{ url_for('schedule') }}">상담 일정 보기</a>
   </div>
   {% if prefill_schedule %}
   <p><strong>연결 일정:</strong> {{ prefill_schedule.schedule_date }} {{ prefill_schedule.schedule_time or '' }} - {{ prefill_schedule.title }}</p>
   {% endif %}
-  <form method="post" enctype="multipart/form-data" class="grid-form" id="log-form">
+  <form method="post" enctype="multipart/form-data" class="grid-form" id="log-form" data-draft="new_log" data-busy data-guard>
     <input type="hidden" name="schedule_id" value="{{ prefill_schedule.id if prefill_schedule else '' }}">
 
     <label>학년
@@ -30,21 +30,21 @@
 
     <p class="form-hint full" id="student-filter-hint"></p>
     <label class="full">학생
-      <select name="student_id" id="student-select" required>
+      <select name="student_id" id="student-select" required data-student-search>
         <option value="">선택하세요</option>
         {% for s in students %}
         <option
           value="{{ s.id }}"
           data-grade="{{ s.grade or '' }}"
           data-class="{{ s.class_no or '' }}"
-          {% if prefill_schedule and prefill_schedule.student_id == s.id %}selected{% endif %}>
+          {% if (prefill_schedule and prefill_schedule.student_id == s.id) or (requested_student_id == s.id) %}selected{% endif %}>
           {{ s.grade or '-' }}학년 {{ s.class_no or s.class_name or '-' }}반 {{ s.name }} ({{ s.student_no }})
         </option>
         {% endfor %}
       </select>
     </label>
 
-    <label>상담일 <input type="date" name="date" value="{{ prefill_schedule.schedule_date if prefill_schedule else '' }}" required></label>
+    <label>상담일 <input type="date" name="date" value="{{ prefill_schedule.schedule_date if prefill_schedule else today_iso }}" required></label>
     <label>대분류
       <select name="main_category" id="main-category-select" required>
         <option value="상담" selected>상담</option>
@@ -72,7 +72,10 @@
     <label>소요시간(분) <input type="number" name="duration_minutes" min="1" step="1" placeholder="예: 40"></label>
     <label>다음 상담일 <input type="date" name="next_date"></label>
     <label>첨부파일 <input type="file" name="attachments" multiple></label>
-    <button class="btn" type="submit">상담일지 저장</button>
+    <div class="button-row full">
+      <button class="btn" type="submit">상담일지 저장</button>
+      <span class="form-hint">Ctrl+Enter로도 저장됩니다. 작성 중인 내용은 이 PC에 자동으로 임시 저장됩니다.</span>
+    </div>
   </form>
 </section>
 
@@ -105,11 +108,13 @@
       if (idx === 0) return;
       const matchesGrade = !grade || opt.dataset.grade === grade;
       const matchesClass = !klass || opt.dataset.class === klass;
+      opt.dataset.filteredOut = (matchesGrade && matchesClass) ? '' : '1';
       opt.hidden = !(matchesGrade && matchesClass);
       if (!opt.hidden) visibleCount += 1;
     });
     if (studentSelect.selectedOptions[0]?.hidden) studentSelect.value = '';
-    hintEl.textContent = `현재 조건에서 선택 가능한 학생: ${visibleCount}명`;
+    hintEl.textContent = (grade || klass) ? `현재 조건에서 선택 가능한 학생: ${visibleCount}명` : '';
+    studentSelect.dispatchEvent(new Event('student-filter-changed'));
   }
 
   // 연결 일정/기선택 학생이 있으면 학년-반 필터를 해당 값으로 맞춤
